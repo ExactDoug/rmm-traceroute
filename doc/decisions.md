@@ -5,6 +5,54 @@ a later session does not re-litigate them.
 
 ---
 
+## 2026-07-29 — Exit codes are banded, because Datto RMM reads nonzero as "component failed"
+
+**Decision:** Two bands with a deliberate gap. `0` = ran, destination reached. `1` = ran,
+destination not reached or inconclusive. `10`–`19` = could not perform the diagnostic. Nothing
+uses `2`–`9`, so the bands cannot blur as codes are added.
+
+The wrapper rule is then a comparison rather than a lookup table: CLI exit `<= 1` maps to RMM
+exit `0`; CLI exit `>= 10` maps to a nonzero RMM exit.
+
+**Why:** Datto RMM treats a component's nonzero exit as *the component failed to run*, not as
+*the monitored thing is unhealthy*. It surfaces concerning-but-successful results through a
+separate mechanism — matching strings in component output to raise a warning. If an unreachable
+destination exited nonzero, every real network fault would present as a broken component and
+the actual signal would be lost in noise.
+
+This also means findings must be emitted as **stable, unlocalized, greppable markers**
+(`RMMTR-WARN: <CODE>`) rather than only as prose, because string matching is the warning
+mechanism. Renaming a marker breaks every monitor matching on it. See `doc/spec.md` criteria 12
+and 13.
+
+**Rejected:** the handoff §31 scheme (`1` = not reached, `2` = invalid args, …). It conflates
+the two bands, so the wrapper would need per-code knowledge and any new code risks landing on
+the wrong side of the boundary.
+
+**Consequence for the CLI's own semantics:** exit `1` remains meaningful for a human at a
+prompt or for non-RMM automation — the tool still reports "ran fine, did not reach it." Only
+the wrapper collapses that to `0`.
+
+---
+
+## 2026-07-29 — Two-layer delivery: CLI plus a thin RMM wrapper
+
+**Decision:** The product is the CLI. The Datto RMM component is a separate thin
+PowerShell/batch wrapper that invokes it, translates the exit band, and emits warning markers.
+The wrapper never reimplements traceroute logic.
+
+**Why:** Datto components must be PowerShell or batch, but may invoke any executable bundled
+alongside the script in the same working directory. That keeps the diagnostic logic in tested
+C# rather than in an untestable script, and keeps the CLI usable outside RMM entirely.
+
+**Open, and it changes the packaging phase:** because the component can bundle the executable
+in its working directory, the handoff's assumption of *download a release asset and verify
+SHA-256* may be unnecessary. Bundling removes the download path, the network dependency, and
+the checksum-verification step at once — a smaller attack surface and simpler offline story.
+The tradeoff is that updating the tool means re-uploading the component. Decide before Phase 7.
+
+---
+
 ## 2026-07-29 — Repository is public
 
 **Decision:** `ExactDoug/RMM-Traceroute` is a public repository, MIT licensed, with

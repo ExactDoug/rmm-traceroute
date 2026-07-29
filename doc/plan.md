@@ -74,13 +74,24 @@ good ICMP behavior and the reverse also holds.
 
 ## Phase 7 — RMM packaging (full rigor)
 
-Datto RMM PowerShell wrapper, release ZIP, SHA-256 checksums, component variable documentation,
-offline deployment variant.
+Datto RMM PowerShell wrapper, release ZIP, component variable documentation, offline deployment
+variant.
 
-This phase is entirely inside the declared full-rigor paths. It needs the full evidence set,
+The wrapper is thin by design: validate component variables, invoke the bundled executable,
+translate the exit band (CLI `<= 1` → RMM `0`; CLI `>= 10` → nonzero), emit `RMMTR-WARN:`
+markers derived from `findings[]` so RMM raises warnings on concerning-but-successful results,
+and optionally save full JSON to a known path. It never reimplements traceroute logic.
+
+Decide first (see `doc/decisions.md`): **bundle the executable in the component, or download a
+release asset and verify SHA-256?** Bundling removes the download path, the network dependency,
+and checksum verification in one move, at the cost of re-uploading the component to update.
+
+This phase is entirely inside the declared full-rigor paths, so it needs the full evidence set,
 including a blast-radius count for any release: how many endpoints receive the build, and
-whether it can be pulled back once installed. The wrapper verifies SHA-256 before execution and
-does not reimplement any traceroute logic.
+whether it can be pulled back once installed.
+
+Watch RMM job-output size limits — full raw JSON can exceed them. Default to a compact summary
+with raw probes opt-in.
 
 ## Phase 8 — Optional, unscheduled
 

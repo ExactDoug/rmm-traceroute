@@ -41,11 +41,30 @@ path variation; and route changes during the test.
 
 ## Acceptance criteria — Milestone 1
 
-**Status: UNRATIFIED.** These were drafted by an agent from the design handoff, which was
-itself produced from an AI-assisted design conversation. Under the Coherence Standard §1.3
-they are not criteria until a human owns them, and §5 is explicit that skim-and-approve is
-not ownership — ratification means adding or explicitly rejecting at least one specific case.
-Until that happens, implementation does not start.
+**Status: RATIFIED 2026-07-29**, with one item still open (see below).
+
+These were drafted by an agent from the design handoff, which was itself produced from an
+AI-assisted design conversation. Under the Coherence Standard §1.3 that is not sufficient, and
+§5 is explicit that skim-and-approve is not ownership. Ratification therefore required a
+substantive human correction, and it produced one:
+
+- **Criterion 3** accepted as drafted for now; the elapsed-time bound may tighten once real
+  timings exist.
+- **Criterion 12 was rewritten.** The draft treated an unreachable destination as a nonzero
+  exit. That is wrong for the actual deployment target: Datto RMM reads a component's nonzero
+  exit as *the component failed*, so shipping that draft would have made every genuine network
+  fault present as a broken component. The two-band design and the 2–9 gap come from that
+  correction.
+- **Criterion 13 is new**, and exists only because of it: Datto RMM raises warnings by
+  matching strings in component output, so stable unlocalized markers are a real output
+  contract rather than a nicety.
+
+That correction was not available from the repository, the research, or any amount of model
+reasoning. It is the case the standard's human-ownership rule exists to capture.
+
+**Still open, blocking nothing yet:** no maximum probe volume has been set. The handoff
+suggests soft limits but states no hard ceiling on probes against a client network. Needed
+before Phase 4 (extended analysis), where volume grows from ~40 probes to ~450.
 
 Scope: `rmm-traceroute.exe trace <target> [--json]`. IPv4 only. No TCP probing, no extended
 analysis, no interpretation engine, no reverse DNS, no RMM wrapper.
@@ -88,25 +107,57 @@ Each criterion below names an observable condition that can fail.
     numbers still use `.` and parse identically.
 11. **Diagnostics never contaminate structured output.** With `--json`, stdout contains only
     the JSON document; logs and warnings go to stderr.
-12. **Exit codes are deterministic and documented.** Destination reached → 0; not reached → 1;
-    invalid arguments → 2; DNS failure → 3; global timeout → 5. Each is asserted by a test.
-13. **Output files are written atomically.** With `--output`, the file is written to a temp
+12. **Exit codes separate "did not run" from "ran and found a problem."** Two bands, and the
+    band boundary is the contract:
+
+    | Code | Meaning | Band |
+    |---|---|---|
+    | 0 | Ran; destination reached | Diagnostic completed |
+    | 1 | Ran; destination not reached, or result inconclusive | Diagnostic completed |
+    | 10 | Invalid arguments | Execution failure |
+    | 11 | DNS resolution failed | Execution failure |
+    | 12 | No usable address for the requested family | Execution failure |
+    | 13 | Global timeout with no usable partial result | Execution failure |
+    | 14 | Local ICMP could not be executed (permissions, host firewall) | Execution failure |
+    | 15 | Required runtime prerequisite missing | Execution failure |
+    | 19 | Unexpected internal error | Execution failure |
+
+    **`<= 1` means the tool worked. `>= 10` means it could not do its job.** A gap is left at
+    2–9 so the bands never blur. Each code is asserted by a test, and a global timeout that
+    still produced usable hop data exits 1, not 13 — partial results are a result.
+
+    This split exists because Datto RMM treats a component's nonzero exit as *the component
+    failed*, not as *the network is unhealthy*. An unreachable destination is a finding; if it
+    exited nonzero, every real network problem would present as a broken component and the
+    signal would be lost. See criterion 13 for how findings are surfaced instead.
+
+13. **Warning markers are stable, greppable, and unlocalized.** In text mode, each finding
+    emits a single line of the form `RMMTR-WARN: <CODE>` or `RMMTR-INFO: <CODE>` using the
+    stable codes from `doc/decisions.md` (for example `RMMTR-WARN: PERSISTENT_DOWNSTREAM_LOSS`).
+    The token is ASCII, never translated, never reworded, and never wrapped mid-token, because
+    Datto RMM raises warnings by matching strings in component output. Renaming or reformatting
+    a marker is a breaking change to every monitor that matches on it.
+
+    In `--json` mode no markers are printed — criterion 11 keeps stdout pure JSON — and the
+    wrapper is responsible for deriving markers from `findings[]`.
+
+14. **Output files are written atomically.** With `--output`, the file is written to a temp
     path and renamed, so a terminated process never leaves a partial JSON file at the target
     path. (RMM agents forcibly terminate components.)
 
 ### Argument handling
 
-14. **Unknown options are rejected.** An unrecognized flag exits 2 with a message and does not
+15. **Unknown options are rejected.** An unrecognized flag exits 10 with a message and does not
     run a diagnostic.
-15. **Out-of-range values are rejected, not coerced.** A negative timeout or a max-hops above
-    255 exits 2. Where a value is clamped, the clamp is reported in output rather than applied
+16. **Out-of-range values are rejected, not coerced.** A negative timeout or a max-hops above
+    255 exits 10. Where a value is clamped, the clamp is reported in output rather than applied
     silently.
-16. **Never blocks on input.** No prompt, no wait on stdin, under any argument combination.
+17. **Never blocks on input.** No prompt, no wait on stdin, under any argument combination.
 
 ### Deployment shape
 
-17. **No GUI, web server, Node, npm, or Vite** in the build or at runtime.
-18. **Targets `net48`** and uses only APIs present in the .NET Framework 4.8 reference
+18. **No GUI, web server, Node, npm, or Vite** in the build or at runtime.
+19. **Targets `net48`** and uses only APIs present in the .NET Framework 4.8 reference
     assemblies — notably not cancellation-token overloads of `SendPingAsync`.
 
 ### Explicitly out of scope for Milestone 1
