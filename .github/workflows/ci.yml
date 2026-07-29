@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: ["**"]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET (for SDK-style net48 builds)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Format check
+        run: dotnet format --verify-no-changes --verbosity diagnostic
+
+      - name: Build
+        run: dotnet build --configuration Release --no-restore
+
+      - name: Test
+        run: dotnet test --configuration Release --no-build --verbosity normal
+
+  full-rigor-paths:
+    # Coherence Standard section 4: a PR touching a declared full-rigor path must carry the
+    # full-rigor evidence set in its body. This check is the mechanical enforcement -- with a
+    # single repo owner, CODEOWNERS routes nothing.
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect full-rigor path changes
+        id: detect
+        shell: bash
+        run: |
+          base="${{ github.event.pull_request.base.sha }}"
+          head="${{ github.event.pull_request.head.sha }}"
+          changed=$(git diff --name-only "$base" "$head")
+          echo "$changed"
+          if echo "$changed" | grep -Eq '^(packaging/|\.github/workflows/release\.yml$|src/RmmTraceroute\.Cli/ExitCodes\.cs$)'; then
+            echo "touched=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "touched=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Require full-rigor evidence in PR body
+        if: steps.detect.outputs.touched == 'true'
+        shell: bash
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          missing=0
+          for token in "Blast radius:" "Rollback:" "Dry-run:"; do
+            if ! grep -qF "$token" <<< "$BODY"; then
+              echo "::error::PR touches a full-rigor path but the body is missing '$token'"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "See ../coherence/doc/coherence.md section 4 for the required evidence set."
+            exit 1
+          fi
+          echo "Full-rigor evidence present."

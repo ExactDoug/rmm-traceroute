@@ -1,0 +1,96 @@
+# Plan
+
+Companion to `doc/spec.md`. Phased and MVP-incremental: each phase ends in a state that builds,
+tests, and does something demonstrable. Phases are gated on the previous one being stable, not
+on a date.
+
+---
+
+## Phase 0 — Repository and gate (in progress)
+
+Deliverables: repo, license, third-party notices, `AGENTS.md`, `.gitignore`, solution with
+`RmmTraceroute.Core`, `RmmTraceroute.Cli`, and two test projects targeting `net48`; CI workflow
+that can fail; branch protection enabled.
+
+Deliberately: **CI exists before the first line of implementation.** That ordering is the point
+of this project as a Coherence Standard pilot — the gate is not retrofitted.
+
+Exit condition: an empty solution builds in CI, `dotnet format --verify-no-changes` passes, the
+test projects run (zero tests is acceptable), and a deliberately broken commit fails the check.
+
+## Phase 1 — Minimal route discovery
+
+`rmm-traceroute.exe trace <target>` — IPv4, DNS resolution, TTL 1..30 asynchronous sweep,
+per-probe timeout, dispatch spacing, destination-TTL detection, text output, exit codes.
+
+Exit condition: acceptance criteria 1–5, 14–18 in `doc/spec.md` pass. Criterion 3 (a silent hop
+does not serialize the run) is the one that proves the core premise; write it first, watch it
+fail against a stub, then implement.
+
+## Phase 2 — JSON and lifecycle robustness
+
+JSON output with schema version, global timeout, Ctrl+C handling, structured error records,
+atomic file output, unit test suite over `IIcmpProbe` fakes.
+
+Exit condition: criteria 6–13 pass. Scenario G (global timeout with never-completing probes,
+no unobserved task exception) is the hard one.
+
+## Phase 3 — Destination statistics
+
+Configurable destination ping series independent of hop probing. Loss, min/mean/median/max RTT,
+standard deviation, P95, loss-burst analysis.
+
+Statistics decisions to make explicit and document when implemented: percentile method
+(nearest-rank or interpolated), population versus sample standard deviation, and jitter reported
+as two labeled values (RTT standard deviation, mean consecutive RTT delta) rather than one
+ambiguous number.
+
+## Phase 4 — Extended per-TTL analysis
+
+Repeated destination-directed TTL-limited probes with bounded concurrency, per-TTL statistics,
+multiple-responder retention, route snapshots at start and end.
+
+Use cycle-based probing (probe each TTL once per cycle, N cycles) rather than TTL-series
+workers. Temporal alignment matters: measuring TTL 1 for a long interval and TTL 20 much later
+compares different network conditions, and cycle-based probing also makes responder variability
+and route changes easier to observe.
+
+## Phase 5 — Interpretation engine
+
+Findings with stable codes: `INTERMEDIATE_ICMP_SUPPRESSION`, `PERSISTENT_DOWNSTREAM_LOSS`,
+`PERSISTENT_DOWNSTREAM_LATENCY`, `MULTIPLE_RESPONDERS`, `ROUTE_CHANGED`, and the rest from the
+handoff §19.6.
+
+This phase carries the project's main analytical risk — false attribution. Every finding must
+describe an approximate path region and must not name a router as defective. Scenarios D and E
+in the handoff §53 are the discriminating tests: the same shape of per-hop loss must produce
+*different* findings depending on whether it persists to the destination.
+
+## Phase 6 — TCP service probing
+
+Configurable port, repeated connect measurements with `Task.WhenAny` timeout control, socket
+error classification, reported separately from ICMP. A successful TCP connect does not imply
+good ICMP behavior and the reverse also holds.
+
+## Phase 7 — RMM packaging (full rigor)
+
+Datto RMM PowerShell wrapper, release ZIP, SHA-256 checksums, component variable documentation,
+offline deployment variant.
+
+This phase is entirely inside the declared full-rigor paths. It needs the full evidence set,
+including a blast-radius count for any release: how many endpoints receive the build, and
+whether it can be pulled back once installed. The wrapper verifies SHA-256 before execution and
+does not reimplement any traceroute logic.
+
+## Phase 8 — Optional, unscheduled
+
+IPv6 hardening, `GetBestRoute2` route selection, PMTU mode, CSV output, Authenticode signing,
+long-duration monitor mode.
+
+---
+
+## Sequencing note
+
+Phases 1 and 2 are the whole product for RMM purposes — a fast finite trace with parseable
+output. Everything from Phase 3 onward is refinement of a working tool. If the project stalls
+after Phase 2, it is still useful, which is the property worth preserving.

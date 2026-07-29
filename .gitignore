@@ -1,0 +1,8 @@
+bin/
+obj/
+*.user
+*.suo
+.vs/
+TestResults/
+packaging/release/
+*.zip
