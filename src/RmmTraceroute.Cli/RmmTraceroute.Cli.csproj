@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>RmmTraceroute.Cli</RootNamespace>
+    <AssemblyName>rmm-traceroute</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RmmTraceroute.Core\RmmTraceroute.Core.csproj" />
+  </ItemGroup>
+
+</Project>
