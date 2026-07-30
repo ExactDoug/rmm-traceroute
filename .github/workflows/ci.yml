@@ -2,6 +2,10 @@ name: CI
 
 on:
   pull_request:
+    # 'edited' matters: the full-rigor job reads the PR body, so correcting the body must be
+    # able to re-run the check. Without it the only way to clear a failure is an unrelated
+    # commit, which trains people to bypass the gate rather than satisfy it.
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: ["**"]
 
