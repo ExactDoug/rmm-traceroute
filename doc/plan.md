@@ -84,14 +84,15 @@ markers derived from `findings[]` so RMM raises warnings on concerning-but-succe
 and optionally save full JSON to a known path. It never reimplements traceroute logic.
 
 **Settled (see `doc/decisions.md`):** do not bundle per deployment. The signed executable
-installs once to `C:\ProgramData\ETP\apps\rmm-traceroute\`, because Datto RMM's per-deployment
-GUID folders cannot be granted the endpoint AV's absolute-path behavioral exclusion. The wrapper
-bootstraps: check the canonical path, compare version, install or update if needed, then invoke.
+installs once to a canonical path under `%ProgramData%`, because Datto RMM's per-deployment GUID
+directories cannot satisfy the stable-absolute-path requirement our endpoint security needs. The
+wrapper bootstraps: check the canonical path, compare version, install or update if needed, then
+invoke.
 
 This phase therefore also needs: Authenticode signing (a prerequisite, not optional), a
-machine-readable `--version`, an idempotent installer, and explicit ACL enforcement on the
-install directory — write restricted to SYSTEM and Administrators, Users read-and-execute only.
-`%ProgramData%` defaults are not safe for an AV-excluded path.
+machine-readable `--version`, an idempotent installer, and explicit directory-permission
+enforcement rather than inherited defaults. The exact path and permission set are in the private
+install convention doc.
 
 This phase is entirely inside the declared full-rigor paths, so it needs the full evidence set,
 including a blast-radius count for any release: how many endpoints receive the build, and
@@ -106,8 +107,8 @@ IPv6 hardening, `GetBestRoute2` route selection, PMTU mode, CSV output, long-dur
 mode.
 
 Authenticode signing was moved **out** of this phase and into Phase 7 as a prerequisite: the
-executable is installed to a fixed, antivirus-excluded path, and an unsigned binary there is not
-acceptable. See `doc/decisions.md`.
+executable is installed persistently at a fixed path on managed endpoints, and an unsigned binary
+there is not acceptable. See `doc/decisions.md`.
 
 ---
 

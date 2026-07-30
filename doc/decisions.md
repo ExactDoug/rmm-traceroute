@@ -35,68 +35,34 @@ the wrapper collapses that to `0`.
 
 ---
 
-## 2026-07-29 — Install once to a fixed absolute path; do not bundle per deployment
+## 2026-07-29 — Install once to a fixed path; do not bundle per deployment
 
-**Decision:** The signed executable is installed once to a stable canonical path under the
-standard directory — `C:\ProgramData\ETP\apps\rmm-traceroute\rmm-traceroute.exe` — and RMM
-components invoke it there. It is **not** bundled with each component deployment.
+**Decision:** The signed executable is installed once to a stable canonical path under
+`%ProgramData%` and RMM components invoke it there. It is **not** bundled with each component
+deployment.
 
-**Why — this is an antivirus-exclusion constraint, not a packaging preference.** Datto RMM
-drops component files into a folder named after a per-deployment GUID. That path is
-unpredictable and changes every deployment. The endpoint AV (N-able / BD MAV) enforces at least
-two kinds of protection with different exclusion granularity:
+**Why:** Datto RMM places component files in a directory named after a per-deployment GUID, so
+that path is unpredictable and changes every deployment. Our endpoint security tooling requires
+a stable absolute path in order to be configured correctly for a persistently installed binary.
+A per-deployment directory cannot satisfy that.
 
-- Scan exclusions that accept a **directory** and cover it recursively.
-- Behavioral protection whose exclusions are **absolute-file-path specific** — a directory
-  exclusion does not satisfy them.
-
-The project's own audit of the exclusion model confirms the split: exclusions live in four
-separate stores, and the behavioral ones (`IAtcAl.json` `whitelist.file_paths`,
-`BehavioralScan.exc` `userDefined`) key on file paths. See
-`../n-able-nsight-bd-mav/docs/audits/exclusion-model-2026-05-11/`.
-
-A GUID-named per-deployment directory therefore *cannot* be granted the behavioral exclusion,
-which is the class of runtime interference an ICMP-heavy diagnostic is most likely to trip. A
-fixed absolute path can be excluded once, permanently.
+The specific path, the endpoint-security rationale, and the required directory permissions are
+recorded privately — they are operational detail we do not publish. See the install convention in the
+internal tooling repository.
 
 **Consequences:**
 
-1. **Authenticode signing becomes required, not optional.** The handoff §42 lists signing under
-   Phase 8 "optional enhancements." It moves to a prerequisite of the install path — an
-   unsigned binary at an AV-excluded location is not acceptable.
-2. **The wrapper gains a bootstrap responsibility.** Check for the executable at the canonical
-   path, compare its version, install or update if absent or stale, then invoke. This requires
-   a machine-readable version (`--version` emitting a parseable value, plus assembly file
-   version metadata) and an idempotent installer.
-3. **`C:\ProgramData\ETP\apps\rmm-traceroute\` is a full-rigor path** and is added to the
-   declared list.
+1. **Authenticode signing is required, not optional.** The handoff §42 lists signing under
+   Phase 8 "optional enhancements"; it becomes a prerequisite of the install path.
+2. **The wrapper gains a bootstrap responsibility.** Check the canonical path, compare version,
+   install or update if absent or stale, then invoke. Requires a machine-readable `--version`
+   plus assembly file version metadata, and an idempotent installer.
+3. **The installer must set and verify directory permissions explicitly** rather than inheriting
+   them. `%ProgramData%` defaults are not adequate. Details in the private convention doc.
+4. **The install path is a full-rigor path** and is added to the declared list.
 
-**Rejected:** bundling with each component (defeats behavioral exclusion, as above); installing
-under `%ProgramFiles%` (needs elevation the RMM agent has, but ProgramData is the established
-convention here and `ETP\apps` already exists across the fleet).
-
----
-
-## 2026-07-29 — The install directory ACL is a security control, not housekeeping
-
-**Decision:** The installer must explicitly set and verify the ACL on
-`C:\ProgramData\ETP\apps\rmm-traceroute\`: write restricted to `SYSTEM` and
-`BUILTIN\Administrators`; `BUILTIN\Users` limited to read and execute. Inherited permissions
-are not assumed, and the installer repairs a wrong ACL rather than proceeding.
-
-**Why:** An absolute-path antivirus exclusion is a privileged location by construction — code at
-that path runs without behavioral inspection. `%ProgramData%` is not a safe default for this:
-its root grants `Users` create-file and create-directory rights, and `CREATOR OWNER` receives
-full control of whatever it creates. If an unprivileged process can replace or shim the
-executable at an AV-excluded path, the exclusion we added to prevent runtime problems becomes a
-way to run arbitrary code unscanned, on every managed endpoint, as LocalSystem.
-
-This is the actual justification for the repo's full-rigor tier. The traceroute logic is
-low-stakes; the install path is not.
-
-**Open:** whether this ACL enforcement belongs in this project's installer or in a shared
-`ETP\apps` provisioning step used by every tool that installs there. The shared option is
-better if more than one tool needs it, and `ETP\apps` already has other occupants.
+**Rejected:** bundling with each component (cannot satisfy the stable-path requirement);
+installing under `%ProgramFiles%` (`%ProgramData%` is the established convention here).
 
 ---
 
@@ -111,7 +77,7 @@ alongside the script in the same working directory. That keeps the diagnostic lo
 C# rather than in an untestable script, and keeps the CLI usable outside RMM entirely.
 
 **Superseded in part:** an earlier draft of this entry proposed bundling the executable with the
-component. That is now rejected on antivirus-exclusion grounds — see the install-once decision
+component. That is now rejected on endpoint-security grounds — see the install-once decision
 above. The wrapper instead bootstraps against a fixed canonical path.
 
 SHA-256 verification is still required, because the wrapper installs the executable rather than
@@ -119,30 +85,26 @@ merely finding it there. Verify before writing to the canonical path, not after.
 
 ---
 
-## 2026-07-29 — Repository is PRIVATE (reverses the earlier public decision)
+## 2026-07-29 — Repository is public, with operational detail held back
 
-**Decision:** `ExactDoug/rmm-traceroute` is a **private** repository. MIT license and
-`THIRD_PARTY_NOTICES.md` are retained so it can be opened later without rework.
+**Decision:** `ExactDoug/rmm-traceroute` is public, MIT licensed, with
+`THIRD_PARTY_NOTICES.md` for PingTracer attribution. Deployment specifics — the canonical
+install path, the endpoint-security rationale for it, and the required directory ACL — live in
+the private internal tooling repository, referenced from here but not reproduced.
 
-**Why:** The handoff §2.1 recommended public, and an earlier entry here agreed on the grounds
-that public repositories get branch protection free. That reasoning was cost-driven and it was
-outweighed once the delivery model was settled: this repository now documents the absolute
-filesystem path that is excluded from antivirus behavioral protection on every managed endpoint,
-the reason for the exclusion, and the ACL that guards it. That is operational detail worth
-keeping to ourselves regardless of the code being unremarkable. `doc/ref/development-handoff.md`
-is also marked "Prepared for: Internal development environment."
+**Why:** Recommended by the handoff §2.1, and it has a direct consequence for the Coherence
+Standard: GitHub gates branch protection behind a paid plan for private repositories but
+provides it free on public ones. Tier 1 therefore costs nothing here, which makes this project a
+clean test of the standard independent of the GitHub Pro subscription.
 
-**Consequences:**
+The tool itself is unremarkable — a traceroute utility. What is worth withholding is where we
+install it on managed endpoints and how endpoint security is configured around that path, which
+is why that material sits in the private repo instead.
 
-- **Branch protection now depends on the GitHub Pro subscription**, so this project no longer
-  tests Tier 1 independently of it. Until protection is enabled, CI produces a red X that can be
-  merged past — advisory, not a gate. Enable protection on this repo as soon as Pro is active.
-- If the tool is ever released publicly, split first: code and CLI documentation to a public
-  repo, install path and exclusion rationale stay private (or move to
-  `../n-able-nsight-bd-mav/`, where that material already lives).
-
-**Rejected:** public with the operational specifics redacted — the specifics are load-bearing
-for anyone maintaining the deployment, and a split-brain doc set diverges.
+**Rejected:** private (the code and design have no disclosure value, and going private would
+have cost the free branch protection that makes this a clean Tier 1 pilot); fully public
+including operational detail (publishing the absolute paths our endpoint security treats
+specially is a needless disclosure).
 
 ---
 
