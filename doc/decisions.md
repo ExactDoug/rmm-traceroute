@@ -119,15 +119,30 @@ merely finding it there. Verify before writing to the canonical path, not after.
 
 ---
 
-## 2026-07-29 — Repository is public
+## 2026-07-29 — Repository is PRIVATE (reverses the earlier public decision)
 
-**Decision:** `ExactDoug/RMM-Traceroute` is a public repository, MIT licensed, with
-`THIRD_PARTY_NOTICES.md` for PingTracer attribution.
+**Decision:** `ExactDoug/rmm-traceroute` is a **private** repository. MIT license and
+`THIRD_PARTY_NOTICES.md` are retained so it can be opened later without rework.
 
-**Why:** Recommended by the design handoff §2.1, and it has a direct consequence for the
-Coherence Standard: GitHub gates branch protection behind a paid plan for private repositories
-but provides it free on public ones. Tier 1 therefore costs nothing here, which makes this
-project a clean test of the standard independent of the GitHub Pro subscription.
+**Why:** The handoff §2.1 recommended public, and an earlier entry here agreed on the grounds
+that public repositories get branch protection free. That reasoning was cost-driven and it was
+outweighed once the delivery model was settled: this repository now documents the absolute
+filesystem path that is excluded from antivirus behavioral protection on every managed endpoint,
+the reason for the exclusion, and the ACL that guards it. That is operational detail worth
+keeping to ourselves regardless of the code being unremarkable. `doc/ref/development-handoff.md`
+is also marked "Prepared for: Internal development environment."
+
+**Consequences:**
+
+- **Branch protection now depends on the GitHub Pro subscription**, so this project no longer
+  tests Tier 1 independently of it. Until protection is enabled, CI produces a red X that can be
+  merged past — advisory, not a gate. Enable protection on this repo as soon as Pro is active.
+- If the tool is ever released publicly, split first: code and CLI documentation to a public
+  repo, install path and exclusion rationale stay private (or move to
+  `../n-able-nsight-bd-mav/`, where that material already lives).
+
+**Rejected:** public with the operational specifics redacted — the specifics are load-bearing
+for anyone maintaining the deployment, and a split-brain doc set diverges.
 
 ---
 
