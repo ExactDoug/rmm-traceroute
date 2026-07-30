@@ -62,9 +62,9 @@ substantive human correction, and it produced one:
 That correction was not available from the repository, the research, or any amount of model
 reasoning. It is the case the standard's human-ownership rule exists to capture.
 
-**Still open, blocking nothing yet:** no maximum probe volume has been set. The handoff
-suggests soft limits but states no hard ceiling on probes against a client network. Needed
-before Phase 4 (extended analysis), where volume grows from ~40 probes to ~450.
+**Resolved 2026-07-29:** the probe-volume ceiling, previously open, is now criterion 20 — a
+hard 1,000-probe total and 25/sec sustained rate, enforced in pre-flight, no override. Nothing
+in the criteria is open.
 
 Scope: `rmm-traceroute.exe trace <target> [--json]`. IPv4 only. No TCP probing, no extended
 analysis, no interpretation engine, no reverse DNS, no RMM wrapper.
@@ -159,6 +159,33 @@ Each criterion below names an observable condition that can fail.
 18. **No GUI, web server, Node, npm, or Vite** in the build or at runtime.
 19. **Targets `net48`** and uses only APIs present in the .NET Framework 4.8 reference
     assemblies — notably not cancellation-token overloads of `SendPingAsync`.
+
+### Safety limits
+
+20. **The probe budget is enforced before any probe is sent.** Two ceilings, checked in
+    pre-flight validation:
+
+    - **Total: 1,000 ICMP probes per invocation**, computed as
+      `(hops_analyzed × samples_per_hop) + destination_samples + tcp_attempts`.
+    - **Sustained rate: 25 probes/second**, derived from concurrency and inter-probe interval.
+
+    Exceeding either exits **10** — the execution-failure band — with a message naming the
+    computed value and the ceiling it breached. **Zero probes are sent.** Values are never
+    silently clamped, and there is no override flag.
+
+    For compliant runs, the computed total and pace appear in both text and JSON output, so a
+    reader can see how hard the network was probed when interpreting the result.
+
+    Rationale: at the handoff's extended defaults a run is ~450 probes, so 1,000 is roughly 2×
+    headroom — normal use never touches it, but a mistyped component variable does. The rate
+    ceiling sits just above what the current defaults produce (~16–20/sec), so the design is
+    already compliant. Both exist because aggressive probing is self-defeating as well as
+    impolite: routers rate-limit ICMP error generation, so pushing harder returns *misleading
+    loss data* — the exact failure this tool exists to prevent — and a fast burst of TTL-limited
+    probes from a managed endpoint reads as network reconnaissance to an IDS or EDR.
+
+    Milestone 1 implements the check and the reporting. It is cheap now and retrofitting a
+    safety limit after Phase 4 exists is how limits end up not existing.
 
 ### Explicitly out of scope for Milestone 1
 
