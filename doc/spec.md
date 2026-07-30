@@ -181,8 +181,17 @@ packaging/**
 src/RmmTraceroute.Cli/ExitCodes.cs
 ```
 
-`ExitCodes.cs` is included because RMM automation branches on those values; a silent change
-to one is a behavioral break in every component that consumes it.
+Plus, once it exists, whatever installs to or manages
+`C:\ProgramData\ETP\apps\rmm-traceroute\`.
+
+`ExitCodes.cs` is included because RMM automation branches on those values; a silent change to
+one is a behavioral break in every component that consumes it.
+
+The install path is the real reason this repo is full-rigor. It is granted an
+**absolute-path antivirus exclusion**, so code sitting there runs without behavioral
+inspection on every managed endpoint. Anything that can write to that path is an unscanned
+execution vector, which makes the installer's ACL handling a security control rather than
+setup. The traceroute logic itself is ordinary; the install path is not.
 
 Full-rigor changes require the evidence set from the standard §3 step 5: dry-run output, a
 before/after diff of intended changes, a validated rollback, and a **blast-radius count** —

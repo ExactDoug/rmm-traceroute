@@ -35,6 +35,71 @@ the wrapper collapses that to `0`.
 
 ---
 
+## 2026-07-29 — Install once to a fixed absolute path; do not bundle per deployment
+
+**Decision:** The signed executable is installed once to a stable canonical path under the
+standard directory — `C:\ProgramData\ETP\apps\rmm-traceroute\rmm-traceroute.exe` — and RMM
+components invoke it there. It is **not** bundled with each component deployment.
+
+**Why — this is an antivirus-exclusion constraint, not a packaging preference.** Datto RMM
+drops component files into a folder named after a per-deployment GUID. That path is
+unpredictable and changes every deployment. The endpoint AV (N-able / BD MAV) enforces at least
+two kinds of protection with different exclusion granularity:
+
+- Scan exclusions that accept a **directory** and cover it recursively.
+- Behavioral protection whose exclusions are **absolute-file-path specific** — a directory
+  exclusion does not satisfy them.
+
+The project's own audit of the exclusion model confirms the split: exclusions live in four
+separate stores, and the behavioral ones (`IAtcAl.json` `whitelist.file_paths`,
+`BehavioralScan.exc` `userDefined`) key on file paths. See
+`../n-able-nsight-bd-mav/docs/audits/exclusion-model-2026-05-11/`.
+
+A GUID-named per-deployment directory therefore *cannot* be granted the behavioral exclusion,
+which is the class of runtime interference an ICMP-heavy diagnostic is most likely to trip. A
+fixed absolute path can be excluded once, permanently.
+
+**Consequences:**
+
+1. **Authenticode signing becomes required, not optional.** The handoff §42 lists signing under
+   Phase 8 "optional enhancements." It moves to a prerequisite of the install path — an
+   unsigned binary at an AV-excluded location is not acceptable.
+2. **The wrapper gains a bootstrap responsibility.** Check for the executable at the canonical
+   path, compare its version, install or update if absent or stale, then invoke. This requires
+   a machine-readable version (`--version` emitting a parseable value, plus assembly file
+   version metadata) and an idempotent installer.
+3. **`C:\ProgramData\ETP\apps\rmm-traceroute\` is a full-rigor path** and is added to the
+   declared list.
+
+**Rejected:** bundling with each component (defeats behavioral exclusion, as above); installing
+under `%ProgramFiles%` (needs elevation the RMM agent has, but ProgramData is the established
+convention here and `ETP\apps` already exists across the fleet).
+
+---
+
+## 2026-07-29 — The install directory ACL is a security control, not housekeeping
+
+**Decision:** The installer must explicitly set and verify the ACL on
+`C:\ProgramData\ETP\apps\rmm-traceroute\`: write restricted to `SYSTEM` and
+`BUILTIN\Administrators`; `BUILTIN\Users` limited to read and execute. Inherited permissions
+are not assumed, and the installer repairs a wrong ACL rather than proceeding.
+
+**Why:** An absolute-path antivirus exclusion is a privileged location by construction — code at
+that path runs without behavioral inspection. `%ProgramData%` is not a safe default for this:
+its root grants `Users` create-file and create-directory rights, and `CREATOR OWNER` receives
+full control of whatever it creates. If an unprivileged process can replace or shim the
+executable at an AV-excluded path, the exclusion we added to prevent runtime problems becomes a
+way to run arbitrary code unscanned, on every managed endpoint, as LocalSystem.
+
+This is the actual justification for the repo's full-rigor tier. The traceroute logic is
+low-stakes; the install path is not.
+
+**Open:** whether this ACL enforcement belongs in this project's installer or in a shared
+`ETP\apps` provisioning step used by every tool that installs there. The shared option is
+better if more than one tool needs it, and `ETP\apps` already has other occupants.
+
+---
+
 ## 2026-07-29 — Two-layer delivery: CLI plus a thin RMM wrapper
 
 **Decision:** The product is the CLI. The Datto RMM component is a separate thin
@@ -45,11 +110,12 @@ The wrapper never reimplements traceroute logic.
 alongside the script in the same working directory. That keeps the diagnostic logic in tested
 C# rather than in an untestable script, and keeps the CLI usable outside RMM entirely.
 
-**Open, and it changes the packaging phase:** because the component can bundle the executable
-in its working directory, the handoff's assumption of *download a release asset and verify
-SHA-256* may be unnecessary. Bundling removes the download path, the network dependency, and
-the checksum-verification step at once — a smaller attack surface and simpler offline story.
-The tradeoff is that updating the tool means re-uploading the component. Decide before Phase 7.
+**Superseded in part:** an earlier draft of this entry proposed bundling the executable with the
+component. That is now rejected on antivirus-exclusion grounds — see the install-once decision
+above. The wrapper instead bootstraps against a fixed canonical path.
+
+SHA-256 verification is still required, because the wrapper installs the executable rather than
+merely finding it there. Verify before writing to the canonical path, not after.
 
 ---
 
