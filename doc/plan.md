@@ -23,17 +23,18 @@ test projects run (zero tests is acceptable), and a deliberately broken commit f
 `rmm-traceroute.exe trace <target>` — IPv4, DNS resolution, TTL 1..30 asynchronous sweep,
 per-probe timeout, dispatch spacing, destination-TTL detection, text output, exit codes.
 
-Exit condition: acceptance criteria 1–5, 14–18 in `doc/spec.md` pass. Criterion 3 (a silent hop
-does not serialize the run) is the one that proves the core premise; write it first, watch it
-fail against a stub, then implement.
+Exit condition: acceptance criteria 1–5, 12, and 15–19 in `doc/spec.md` pass. Criterion 3 (a
+silent hop does not serialize the run) is the one that proves the core premise; write it first,
+watch it fail against a stub, then implement.
 
 ## Phase 2 — JSON and lifecycle robustness
 
 JSON output with schema version, global timeout, Ctrl+C handling, structured error records,
 atomic file output, unit test suite over `IIcmpProbe` fakes.
 
-Exit condition: criteria 6–13 pass. Scenario G (global timeout with never-completing probes,
-no unobserved task exception) is the hard one.
+Exit condition: criteria 6–11 and 14 pass. Scenario G (global timeout with never-completing
+probes, no unobserved task exception) is the hard one. Criterion 13 (warning markers) waits for
+Phase 5, since there are no findings to mark until the interpretation engine exists.
 
 ## Phase 3 — Destination statistics
 
@@ -77,7 +78,7 @@ good ICMP behavior and the reverse also holds.
 Datto RMM PowerShell wrapper, release ZIP, component variable documentation, offline deployment
 variant.
 
-The wrapper is thin by design: validate component variables, invoke the bundled executable,
+The wrapper is thin by design: validate component variables, invoke the installed executable,
 translate the exit band (CLI `<= 1` → RMM `0`; CLI `>= 10` → nonzero), emit `RMMTR-WARN:`
 markers derived from `findings[]` so RMM raises warnings on concerning-but-successful results,
 and optionally save full JSON to a known path. It never reimplements traceroute logic.
