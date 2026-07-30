@@ -5,6 +5,42 @@ a later session does not re-litigate them.
 
 ---
 
+## 2026-07-29 — Hard probe budget: 1,000 total, 25/sec, no override
+
+**Decision:** Pre-flight validation refuses any configuration whose computed total exceeds
+**1,000 ICMP probes** per invocation or whose sustained dispatch rate exceeds **25
+probes/second**. Exit 10, message naming the computed value and the ceiling, zero probes sent.
+No clamping. No override flag.
+
+**Why:** The handoff proposes soft defaults but never a hard ceiling, so nothing stopped a
+mistyped RMM component variable from turning a diagnostic into a scan — `--samples 100
+--max-hops 64` computes to roughly 6,500 packets.
+
+1,000 is about 2x the extended-mode default of ~450, so ordinary use never touches it. The rate
+ceiling sits just above what current defaults produce (~16-20/sec), so the design is already
+compliant and the limit costs nothing today.
+
+Three reasons, and the first is the one that actually decided it:
+
+1. **Aggressive probing is self-defeating.** Routers rate-limit ICMP error generation, so
+   probing harder returns more apparent loss that is a measurement artifact — the precise
+   misreading this tool exists to prevent. A ceiling protects data quality, not just etiquette.
+2. **Traffic shape matters.** A fast burst of TTL-limited probes from a managed endpoint reads
+   as network reconnaissance to an IDS or EDR. A rate ceiling keeps the shape diagnostic.
+3. Courtesy to the client link.
+
+**Rejected:** 500 (barely above default, so any deliberate increase hits the wall and the limit
+becomes an irritant that gets removed); 2,500 (a sustained burst that size against a client link
+is the thing being guarded against); warn-only with no cap (relies entirely on variable hygiene,
+and the failure mode is silent); clamping (returns results that do not match what was asked for,
+which is worse than refusing); an override flag (an escape hatch on a safety limit is how the
+limit stops existing — reintroduce only if a real lab need appears).
+
+**Implemented in Milestone 1**, not deferred to Phase 4 when extended analysis arrives. A safety
+limit retrofitted after the thing it limits is a limit that never ships.
+
+---
+
 ## 2026-07-29 — Exit codes are banded, because Datto RMM reads nonzero as "component failed"
 
 **Decision:** Two bands with a deliberate gap. `0` = ran, destination reached. `1` = ran,

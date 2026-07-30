@@ -21,9 +21,10 @@ test projects run (zero tests is acceptable), and a deliberately broken commit f
 ## Phase 1 — Minimal route discovery
 
 `rmm-traceroute.exe trace <target>` — IPv4, DNS resolution, TTL 1..30 asynchronous sweep,
-per-probe timeout, dispatch spacing, destination-TTL detection, text output, exit codes.
+per-probe timeout, dispatch spacing, destination-TTL detection, text output, exit codes, and the
+probe-budget pre-flight check.
 
-Exit condition: acceptance criteria 1–5, 12, and 15–19 in `doc/spec.md` pass. Criterion 3 (a
+Exit condition: acceptance criteria 1–5, 12, and 15–20 in `doc/spec.md` pass. Criterion 3 (a
 silent hop does not serialize the run) is the one that proves the core premise; write it first,
 watch it fail against a stub, then implement.
 
@@ -50,6 +51,10 @@ ambiguous number.
 
 Repeated destination-directed TTL-limited probes with bounded concurrency, per-TTL statistics,
 multiple-responder retention, route snapshots at start and end.
+
+The probe budget from criterion 20 (1,000 total, 25/sec) binds hardest here — this is the phase
+whose defaults compute to ~450 probes. Check the arithmetic against the ceiling when choosing
+sample and concurrency defaults rather than discovering the conflict at runtime.
 
 Use cycle-based probing (probe each TTL once per cycle, N cycles) rather than TTL-series
 workers. Temporal alignment matters: measuring TTL 1 for a long interval and TTL 20 much later
