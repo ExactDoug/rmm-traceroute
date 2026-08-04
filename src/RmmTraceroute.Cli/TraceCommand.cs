@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using RmmTraceroute.Core.Discovery;
 using RmmTraceroute.Core.Models;
 using RmmTraceroute.Core.Probing;
+using RmmTraceroute.Core.Reporting;
 
 namespace RmmTraceroute.Cli
 {
@@ -77,12 +78,16 @@ namespace RmmTraceroute.Cli
 
             result.ResolvedCandidates.AddRange(resolution.Candidates);
 
-            if (result.TimedOutGlobally && !HasUsableHopData(result))
+            if ((result.TimedOutGlobally || result.Cancelled) && !HasUsableHopData(result))
             {
-                // A timeout that measured nothing is an execution failure; one that measured
-                // something is exit 1, because partial results are a result (spec criterion 12).
-                error.WriteLine(
-                    "The global timeout elapsed before any hop produced a usable observation.");
+                // A run cut short having measured nothing is an execution failure; one that
+                // measured something is exit 1, because partial results are a result
+                // (spec criterion 12). Cancellation shares code 13 rather than inventing one:
+                // the two bands are ratified, 2-9 is deliberately empty, and the condition
+                // 13 names — cut short with no usable partial result — is exactly this.
+                error.WriteLine(result.Cancelled
+                    ? "The run was cancelled before any hop produced a usable observation."
+                    : "The global timeout elapsed before any hop produced a usable observation.");
                 return ExitCodes.GlobalTimeout;
             }
 
@@ -94,11 +99,83 @@ namespace RmmTraceroute.Cli
                 return ExitCodes.LocalIcmpFailure;
             }
 
-            TextReportWriter.Write(output, result, budget);
-
-            return result.DestinationReached
+            int exitCode = result.DestinationReached
                 ? ExitCodes.DestinationReached
                 : ExitCodes.DestinationNotReached;
+
+            string json = null;
+            if (arguments.Json || arguments.OutputPath != null)
+            {
+                json = JsonReportWriter.Serialize(result, budget, ToolVersion, exitCode);
+            }
+
+            if (arguments.Json)
+            {
+                // Criterion 11: stdout is the document and nothing else. Every diagnostic in this
+                // method already writes to stderr, and the warnings are repeated there so a
+                // technician watching the console still sees them.
+                output.WriteLine(json);
+
+                foreach (string warning in result.Warnings)
+                {
+                    error.WriteLine(warning);
+                }
+            }
+            else
+            {
+                TextReportWriter.Write(output, result, budget);
+            }
+
+            if (arguments.OutputPath != null && !TryWriteOutputFile(arguments.OutputPath, json, error))
+            {
+                // The diagnostic ran, but the caller asked for a file and did not get one. Silently
+                // exiting 0 would let a component believe a document exists at that path.
+                return ExitCodes.InternalError;
+            }
+
+            return exitCode;
+        }
+
+        /// <summary>
+        /// The assembly version, reported as <c>toolVersion</c> so a consumer can tell which build
+        /// produced a document.
+        /// </summary>
+        private static string ToolVersion
+        {
+            get
+            {
+                Version version = typeof(TraceCommand).Assembly.GetName().Version;
+                return version == null ? "0.0.0" : version.ToString();
+            }
+        }
+
+        private static bool TryWriteOutputFile(string path, string json, TextWriter error)
+        {
+            try
+            {
+                AtomicFileWriter.Write(path, json);
+                return true;
+            }
+            catch (IOException ex)
+            {
+                error.WriteLine("Could not write --output file '" + path + "': " + ex.Message);
+                return false;
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                error.WriteLine("Could not write --output file '" + path + "': " + ex.Message);
+                return false;
+            }
+            catch (ArgumentException ex)
+            {
+                error.WriteLine("Could not write --output file '" + path + "': " + ex.Message);
+                return false;
+            }
+            catch (NotSupportedException ex)
+            {
+                error.WriteLine("Could not write --output file '" + path + "': " + ex.Message);
+                return false;
+            }
         }
 
         /// <summary>
@@ -112,7 +189,8 @@ namespace RmmTraceroute.Cli
             // is no evidence either way about whether that stack works.
             ProbeResult[] probes = result.Hops
                 .SelectMany(h => h.Probes)
-                .Where(p => p.ErrorType != ProbeResult.GlobalTimeoutErrorType)
+                .Where(p => p.ErrorType != ProbeResult.GlobalTimeoutErrorType
+                    && p.ErrorType != ProbeResult.CancelledErrorType)
                 .ToArray();
 
             return probes.Length > 0 && probes.All(p => p.ErrorType != null);

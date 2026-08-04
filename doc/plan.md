@@ -39,7 +39,10 @@ Exit condition: acceptance criteria 1–5, 12, and 15–20 in `doc/spec.md` pass
 silent hop does not serialize the run) is the one that proves the core premise; write it first,
 watch it fail against a stub, then implement.
 
-## Phase 2 — JSON and lifecycle robustness
+## Phase 2 — JSON and lifecycle robustness (complete 2026-08-04)
+
+**Status: IMPLEMENTED.** Criteria 6–11 and 14 pass; 90 tests, CI green. Criterion 8 was written
+first and watched fail against the Phase 1 sweep — the failure output is in the PR.
 
 JSON output with schema version, global timeout, Ctrl+C handling, structured error records,
 atomic file output, unit test suite over `IIcmpProbe` fakes.
@@ -47,6 +50,19 @@ atomic file output, unit test suite over `IIcmpProbe` fakes.
 Exit condition: criteria 6–11 and 14 pass. Scenario G (global timeout with never-completing
 probes, no unobserved task exception) is the hard one. Criterion 13 (warning markers) waits for
 Phase 5, since there are no findings to mark until the interpretation engine exists.
+
+Two defects the criteria did not name, both found by running the exe rather than by a test:
+
+1. The global timeout was measured from the end of dispatch, so `--global-timeout-seconds 1`
+   permitted a 1.87s run and reported no timeout. It now runs from the start, and dispatch stops
+   at the deadline too.
+2. A run that hit its deadline left `Ping` instances mid-send until process exit, and the process
+   then returned **exit 5** — outside both ratified bands — while its own JSON reported 0. The
+   deadline now cancels the probes and allows a bounded settle. This one is invisible to a unit
+   test; only the real binary shows it.
+
+Both are recorded in `AGENTS.md` gotchas, because the second in particular would recur in any
+later phase that abandons a probe.
 
 ## Phase 3 — Destination statistics
 

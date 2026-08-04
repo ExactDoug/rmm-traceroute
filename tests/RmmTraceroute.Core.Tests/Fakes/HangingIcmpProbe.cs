@@ -29,6 +29,7 @@ namespace RmmTraceroute.Core.Tests.Fakes
         private readonly string _faultMarker;
         private readonly List<TaskCompletionSource<ProbeResult>> _pending =
             new List<TaskCompletionSource<ProbeResult>>();
+        private readonly List<CancellationToken> _tokens = new List<CancellationToken>();
         private readonly object _gate = new object();
 
         /// <param name="faultMarker">
@@ -56,6 +57,7 @@ namespace RmmTraceroute.Core.Tests.Fakes
                 lock (_gate)
                 {
                     _pending.Add(pending);
+                    _tokens.Add(cancellationToken);
                 }
 
                 return pending.Task;
@@ -73,6 +75,22 @@ namespace RmmTraceroute.Core.Tests.Fakes
                 SentUtc = now,
                 CompletedUtc = now,
             });
+        }
+
+        /// <summary>
+        /// True when every hanging probe was told to stop. A real probe cannot be cancelled
+        /// through <c>SendPingAsync</c> on net48, so this token is the only channel the service
+        /// has for telling an abandoned send to tear itself down.
+        /// </summary>
+        public bool EveryHangingProbeWasToldToStop
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _tokens.Count > 0 && _tokens.TrueForAll(t => t.IsCancellationRequested);
+                }
+            }
         }
 
         /// <summary>

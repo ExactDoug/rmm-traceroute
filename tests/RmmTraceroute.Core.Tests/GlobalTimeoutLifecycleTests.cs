@@ -97,7 +97,15 @@ namespace RmmTraceroute.Core.Tests
                     result.Warnings,
                     w => w.IndexOf("timeout", StringComparison.OrdinalIgnoreCase) >= 0);
 
-                // 4. Nothing was left unobserved. The abandoned probes fault only now — after the
+                // 4. The abandoned probes were told to stop. Found live: without this, an
+                //    in-flight Ping survives to process exit, the runtime fails during shutdown,
+                //    and the process returns a code outside both ratified bands — a run that
+                //    measured 16 hops and reported exit 0 in its own JSON exited 5.
+                Assert.True(
+                    probe.EveryHangingProbeWasToldToStop,
+                    "Probes still in flight at the deadline must be cancelled, not merely dropped.");
+
+                // 5. Nothing was left unobserved. The abandoned probes fault only now — after the
                 //    deadline, as a real send abandoned mid-flight would.
                 probe.FaultAndReleasePending();
 
@@ -115,6 +123,43 @@ namespace RmmTraceroute.Core.Tests
             {
                 TaskScheduler.UnobservedTaskException -= onUnobserved;
             }
+        }
+
+        /// <summary>
+        /// The deadline is measured from the start of the run, not from the end of dispatch.
+        ///
+        /// Found live rather than in a test: a 30-hop sweep at the default 50 ms spacing spends
+        /// 1.5s staggering its sends, and a deadline started after that let a `--global-timeout-
+        /// seconds 1` run take 1.87s and report no timeout at all. A ceiling that quietly means
+        /// "one second plus however long dispatch took" is not a ceiling.
+        /// </summary>
+        [Fact]
+        public async Task TheDeadlineRunsFromTheStartOfTheRunNotTheEndOfDispatch()
+        {
+            // Dispatch alone would take 30 x 100 ms = 3s, well past the 1s deadline.
+            var probe = new ScriptedIcmpProbe(ScriptedReply.TtlExpired(ttl => 1));
+            var options = new RouteDiscoveryOptions
+            {
+                MaxHops = 30,
+                PerProbeTimeoutMs = 200,
+                DispatchSpacingMs = 100,
+                ProbesPerTtl = 1,
+                GlobalTimeoutSeconds = 1,
+            };
+
+            var stopwatch = Stopwatch.StartNew();
+            RouteDiscoveryResult result = await new RouteDiscoveryService(probe)
+                .DiscoverAsync("slow.invalid", Destination, options, CancellationToken.None);
+            stopwatch.Stop();
+
+            Assert.True(result.TimedOutGlobally, "The 1s deadline should have won.");
+            Assert.True(
+                stopwatch.Elapsed < TimeSpan.FromSeconds(2),
+                "The run should end near the 1s deadline; took " + stopwatch.Elapsed);
+
+            // Dispatch stopped too, rather than continuing to probe a run nobody is awaiting.
+            Assert.True(probe.SendCount < 30, "Dispatch should stop at the deadline; sent " + probe.SendCount);
+            Assert.NotEmpty(result.Hops);
         }
 
         /// <summary>

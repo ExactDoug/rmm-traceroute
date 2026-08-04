@@ -24,6 +24,12 @@ namespace RmmTraceroute.Core.Discovery
     /// </summary>
     public sealed class RouteDiscoveryService
     {
+        /// <summary>
+        /// How long a run that hit its deadline waits for the abandoned probes to tear themselves
+        /// down before returning anyway.
+        /// </summary>
+        private static readonly TimeSpan CleanupGrace = TimeSpan.FromMilliseconds(250);
+
         private readonly IIcmpProbe _probe;
 
         public RouteDiscoveryService(IIcmpProbe probe)
@@ -61,16 +67,37 @@ namespace RmmTraceroute.Core.Discovery
             };
 
             var payload = new byte[options.PayloadBytes];
+            result.StartedUtc = DateTime.UtcNow;
+
+            // The deadline runs from here, not from the end of dispatch. Dispatch is not free —
+            // at the default 50 ms spacing a 30-hop sweep spends 1.5s just staggering sends — so
+            // a deadline started afterwards would silently be a deadline plus that stagger.
             var stopwatch = Stopwatch.StartNew();
+            TimeSpan? budget = options.GlobalTimeoutSeconds > 0
+                ? TimeSpan.FromSeconds(options.GlobalTimeoutSeconds)
+                : (TimeSpan?)null;
 
-            List<DispatchedProbe> dispatched = await DispatchAsync(
-                destination, options, payload, cancellationToken).ConfigureAwait(false);
+            List<DispatchedProbe> dispatched;
+            bool completed;
 
-            bool completed = await AwaitWithDeadlineAsync(dispatched, options, cancellationToken)
-                .ConfigureAwait(false);
+            // Probes are given a token the service owns, linked to the caller's. The deadline
+            // cancels it, which is the only way to reach an in-flight Ping and tear it down:
+            // net48 cannot cancel SendPingAsync, so the probe has to be told to stop itself.
+            // Leaving one mid-send until process exit makes the runtime fail during shutdown,
+            // and the process then exits with a code outside the ratified bands.
+            using (var runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                dispatched = await DispatchAsync(
+                    destination, options, payload, stopwatch, budget, runCancellation.Token)
+                    .ConfigureAwait(false);
+
+                completed = await AwaitWithDeadlineAsync(dispatched, stopwatch, budget, runCancellation)
+                    .ConfigureAwait(false);
+            }
 
             stopwatch.Stop();
             result.Elapsed = stopwatch.Elapsed;
+            result.CompletedUtc = DateTime.UtcNow;
 
             if (!completed)
             {
@@ -87,6 +114,15 @@ namespace RmmTraceroute.Core.Discovery
                     dispatched.Count));
             }
 
+            if (cancellationToken.IsCancellationRequested)
+            {
+                // Ctrl+C, or the host winding the process down. What was measured before the
+                // request arrived is still a real observation (handoff section 32.3).
+                result.Cancelled = true;
+                result.Warnings.Add(
+                    "The run was cancelled before it finished; results are partial.");
+            }
+
             Summarize(result, dispatched, destination);
             return result;
         }
@@ -100,6 +136,8 @@ namespace RmmTraceroute.Core.Discovery
             IPAddress destination,
             RouteDiscoveryOptions options,
             byte[] payload,
+            Stopwatch stopwatch,
+            TimeSpan? budget,
             CancellationToken cancellationToken)
         {
             var dispatched = new List<DispatchedProbe>(options.MaxHops);
@@ -112,7 +150,10 @@ namespace RmmTraceroute.Core.Discovery
             {
                 for (int sequence = 0; sequence < probesPerTtl; sequence++)
                 {
-                    if (cancellationToken.IsCancellationRequested)
+                    // Sending a probe whose reply can no longer be awaited is pure noise on the
+                    // client link, so dispatch stops at the deadline as well as on cancellation.
+                    if (cancellationToken.IsCancellationRequested
+                        || (budget.HasValue && stopwatch.Elapsed >= budget.Value))
                     {
                         return dispatched;
                     }
@@ -163,23 +204,31 @@ namespace RmmTraceroute.Core.Discovery
         /// </summary>
         private static async Task<bool> AwaitWithDeadlineAsync(
             List<DispatchedProbe> dispatched,
-            RouteDiscoveryOptions options,
-            CancellationToken cancellationToken)
+            Stopwatch stopwatch,
+            TimeSpan? budget,
+            CancellationTokenSource runCancellation)
         {
             Task all = Task.WhenAll(dispatched.Select(d => d.Task));
             bool completed;
 
-            if (options.GlobalTimeoutSeconds <= 0)
+            TimeSpan remaining = budget.HasValue ? budget.Value - stopwatch.Elapsed : TimeSpan.Zero;
+
+            if (!budget.HasValue)
             {
                 await SuppressAsync(all).ConfigureAwait(false);
                 completed = true;
+            }
+            else if (remaining <= TimeSpan.Zero)
+            {
+                // The deadline was already spent during dispatch. Nothing is awaited, but every
+                // task is still observed below.
+                completed = false;
             }
             else
             {
                 using (var deadlineCancellation = new CancellationTokenSource())
                 {
-                    Task deadline = Task.Delay(
-                        TimeSpan.FromSeconds(options.GlobalTimeoutSeconds), deadlineCancellation.Token);
+                    Task deadline = Task.Delay(remaining, deadlineCancellation.Token);
 
                     Task winner = await Task.WhenAny(all, deadline).ConfigureAwait(false);
                     deadlineCancellation.Cancel();
@@ -190,6 +239,15 @@ namespace RmmTraceroute.Core.Discovery
                         await SuppressAsync(all).ConfigureAwait(false);
                     }
                 }
+            }
+
+            if (!completed)
+            {
+                // Tell every probe still in flight to stop, then give it a bounded moment to do
+                // so (handoff section 32.3, step 4). Bounded because the point of the deadline is
+                // that the run ends: cleanup must not become a second, open-ended wait.
+                runCancellation.Cancel();
+                await SuppressAsync(Task.WhenAny(all, Task.Delay(CleanupGrace))).ConfigureAwait(false);
             }
 
             Observe(all);
@@ -379,6 +437,15 @@ namespace RmmTraceroute.Core.Discovery
 
                     result.ErrorType = root.GetType().Name;
                     result.ErrorMessage = root.Message;
+                    return result;
+                }
+
+                if (Task.IsCanceled)
+                {
+                    result.ErrorType = ProbeResult.CancelledErrorType;
+                    result.ErrorMessage =
+                        "The probe was cancelled before a reply arrived. This is a truncated "
+                            + "measurement, not an observation about this hop.";
                     return result;
                 }
 

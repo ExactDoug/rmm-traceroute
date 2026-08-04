@@ -5,6 +5,49 @@ a later session does not re-litigate them.
 
 ---
 
+## 2026-08-04 — Phase 2 implementation choices
+
+Five decisions the implementation forced. None changes a ratified criterion.
+
+**1. A probe that fails, or that never settles, still produces a record at its own TTL.**
+Dispatch now carries the TTL and sequence alongside each task, so a faulted probe becomes a
+structured failure record (criterion 6) and one still in flight at the deadline becomes a
+`GlobalTimeout` record (handoff §32.2). Previously such tasks were dropped, which silently
+shortened the route and made a TTL that was probed indistinguishable from one that never was.
+
+**Rejected:** dropping incomplete probes (loses the distinction above); synthesizing a
+`TimedOut` status for them (a timeout is an observation about a hop, and these are not — nothing
+was measured).
+
+**2. Cancellation shares exit code 13 rather than getting its own.** Handoff §32.3 suggests
+"the global-timeout or a separate code". A new code would have to land in the 10+ band, and
+`ExitCodes.cs` is a full-rigor path; more to the point, 13's stated condition — cut short with no
+usable partial result — describes cancellation exactly. A cancelled run that did measure
+something exits 1, like any other partial result.
+
+**3. `--output` writes the JSON document whether or not `--json` was given.** The text report is
+for the console and the file is for whatever reads it afterwards; requiring both flags would be a
+trap with no upside. A path that cannot be written exits 19 rather than succeeding silently — a
+component told to read the file would otherwise find nothing there and no reason why.
+
+**4. The global timeout is measured from the start of the run.** Measuring from the end of
+dispatch made the ceiling mean "the timeout plus however long dispatch took", which at default
+spacing is an extra 1.5s on a 30-hop sweep. Dispatch also stops at the deadline: a probe whose
+reply can no longer be awaited is noise on the client link.
+
+**5. A run that hits its deadline cancels its probes and waits a bounded 250 ms for them.**
+net48 cannot cancel `SendPingAsync`, so the token is the only channel for telling an abandoned
+send to tear itself down. Without it a `Ping` survives to process exit, the runtime fails during
+shutdown, and the process returns a code outside both ratified bands — observed as exit 5 from a
+run that had measured 16 hops and reported exit 0 in its own JSON. The wait is bounded because
+the point of a deadline is that the run ends; cleanup must not become a second open-ended wait.
+
+**Rejected:** waiting for the probes unconditionally (reintroduces the hang the deadline exists
+to prevent); relying on finalizers (handoff §32.4 is explicit that an RMM agent may kill the
+process first).
+
+---
+
 ## 2026-08-03 — Phase 1 implementation choices
 
 Four decisions the implementation forced. None changes a ratified criterion.

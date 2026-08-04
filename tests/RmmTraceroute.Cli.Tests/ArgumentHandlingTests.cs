@@ -101,14 +101,54 @@ namespace RmmTraceroute.Cli.Tests
         /// Options the handoff lists but this milestone does not implement are rejected, not
         /// quietly accepted. Accepting a flag that does nothing is worse than refusing it: an RMM
         /// component would report success while measuring something else.
+        ///
+        /// <c>--json</c> was such an option in Phase 1 and is implemented now; <c>analyze</c>
+        /// still is not, so the rule is asserted against what remains unbuilt.
         /// </summary>
         [Fact]
-        public void AnUnimplementedOptionIsRejectedWithAPointerToItsPhase()
+        public void AnUnimplementedCommandIsRejectedWithAPointerToItsPhase()
+        {
+            ParseResult result = ArgumentParser.Parse(new[] { "analyze", "example.com" });
+
+            Assert.Equal(ExitCodes.InvalidArguments, result.ExitCode);
+            Assert.Contains("Phase 4", result.Error);
+        }
+
+        [Fact]
+        public void JsonIsAccepted()
         {
             ParseResult result = ArgumentParser.Parse(new[] { "trace", "example.com", "--json" });
 
+            Assert.True(result.IsValid);
+            Assert.True(result.Arguments.Json);
+            Assert.Null(result.Arguments.OutputPath);
+        }
+
+        [Fact]
+        public void OutputTakesAPath()
+        {
+            ParseResult result = ArgumentParser.Parse(
+                new[] { "trace", "example.com", "--json", "--output", @"C:\temp\trace.json" });
+
+            Assert.True(result.IsValid);
+            Assert.True(result.Arguments.Json);
+            Assert.Equal(@"C:\temp\trace.json", result.Arguments.OutputPath);
+        }
+
+        /// <summary>
+        /// A missing path must not swallow the next option. <c>--output --json</c> is a typo, and
+        /// treating "--json" as a filename would write the document to a file called --json and
+        /// report success (spec criterion 16, nothing is coerced).
+        /// </summary>
+        [Theory]
+        [InlineData("trace example.com --output")]
+        [InlineData("trace example.com --output --json")]
+        public void OutputWithoutAPathIsRejected(string commandLine)
+        {
+            ParseResult result = ArgumentParser.Parse(commandLine.Split(' '));
+
             Assert.Equal(ExitCodes.InvalidArguments, result.ExitCode);
-            Assert.Contains("Phase 2", result.Error);
+            Assert.Contains("--output requires a file path", result.Error);
         }
 
         [Theory]

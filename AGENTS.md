@@ -56,11 +56,18 @@ CI runs, in order: `dotnet restore`, `dotnet format --verify-no-changes`,
   suggested floor of 25. The 50 ms default is compliant; `--spacing-ms 25` exits 10.
 - `dotnet format` rewrites `.ConfigureAwait(false)` out of xUnit test methods (xUnit1030). Omit it
   in tests; keep it in library code.
+- A `Ping` left mid-send at process exit makes the runtime fail during shutdown, and the process
+  returns a code **outside both ratified bands** (observed: exit 5 from a run whose own JSON said
+  0). Anything that abandons a probe must cancel it and allow a brief settle, not just drop the
+  task. Unit tests cannot see this — it only shows up running the exe.
+- The global timeout is measured from the start of the run, not from the end of dispatch. At the
+  default 50 ms spacing a 30-hop sweep spends 1.5s dispatching, so the two differ by more than
+  the timeout itself.
 
 ## State
-- **Phase 1 complete** (PR #2): `trace` does IPv4 discovery, text output, banded exit codes,
-  probe-budget pre-flight. **Phase 2 next**: JSON, global timeout, Ctrl+C, atomic file output.
-- `--json` and `analyze` currently exit 10 with a pointer to their phase. They are rejected on
+- **Phase 2 complete**: JSON output (`--json`, `--output`), global timeout, Ctrl+C, structured
+  probe-failure records, atomic file writes. 90 tests. **Phase 3 next**: destination statistics.
+- `analyze` still exits 10 with a pointer to Phase 4. Unimplemented options are rejected on
   purpose — an accepted flag that does nothing lets a component exit 0 having measured something
   else.
 

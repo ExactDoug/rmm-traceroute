@@ -83,8 +83,28 @@ namespace RmmTraceroute.Cli
                         continue;
 
                     case "--json":
-                        return ParseResult.Invalid(
-                            "--json is not implemented yet. See doc/plan.md Phase 2.");
+                        parsed.Json = true;
+                        continue;
+
+                    case "--output":
+                        if (i + 1 >= args.Length)
+                        {
+                            return ParseResult.Invalid("--output requires a file path.");
+                        }
+
+                        i++;
+                        if (parsed.OutputPath != null)
+                        {
+                            return ParseResult.Invalid("--output may only be given once.");
+                        }
+
+                        if (string.IsNullOrEmpty(args[i]) || args[i].StartsWith("-", StringComparison.Ordinal))
+                        {
+                            return ParseResult.Invalid("--output requires a file path, but got: " + args[i]);
+                        }
+
+                        parsed.OutputPath = args[i];
+                        continue;
                 }
 
                 int value;
