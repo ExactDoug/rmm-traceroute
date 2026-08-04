@@ -14,6 +14,13 @@ namespace RmmTraceroute.Core.Models
     /// </summary>
     public sealed class ProbeResult
     {
+        /// <summary>
+        /// The <see cref="ErrorType"/> recorded for a probe that had not completed when the global
+        /// deadline elapsed. Not an exception type name — nothing failed. It marks a measurement
+        /// that was cut short, which readers must not confuse with a local ICMP failure.
+        /// </summary>
+        public const string GlobalTimeoutErrorType = "GlobalTimeout";
+
         /// <summary>The TTL this probe was sent with.</summary>
         public int Ttl { get; set; }
 

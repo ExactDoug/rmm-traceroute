@@ -49,6 +49,16 @@ namespace RmmTraceroute.Core.Tests.Fakes
             return At(ttl, ScriptedReply.Silent());
         }
 
+        /// <summary>
+        /// Scripts a TTL whose probe raises instead of answering — the criterion 6 case. A real
+        /// <see cref="IIcmpProbe"/> is not supposed to let an exception escape, which is exactly
+        /// why the batch has to survive one that does.
+        /// </summary>
+        public ScriptedIcmpProbe ThrowsAt(int ttl, Func<Exception> fault)
+        {
+            return At(ttl, ScriptedReply.Throws(fault));
+        }
+
         public async Task<ProbeResult> SendAsync(
             IPAddress destination,
             int ttl,
@@ -76,6 +86,11 @@ namespace RmmTraceroute.Core.Tests.Fakes
 
             await Task.Delay(delayMs, cancellationToken).ConfigureAwait(false);
 
+            if (reply.IsFault)
+            {
+                throw reply.Fault();
+            }
+
             return new ProbeResult
             {
                 Ttl = ttl,
@@ -95,17 +110,32 @@ namespace RmmTraceroute.Core.Tests.Fakes
     {
         private readonly Func<int, int, IPAddress> _responder;
         private readonly Func<int, int> _latency;
+        private readonly Func<Exception> _fault;
 
         private ScriptedReply(
             IPStatus status,
             Func<int, int, IPAddress> responder,
             Func<int, int> latency,
-            bool isSilent)
+            bool isSilent,
+            Func<Exception> fault)
         {
             Status = status;
             _responder = responder;
             _latency = latency;
             IsSilent = isSilent;
+            _fault = fault;
+        }
+
+        /// <summary>True when this TTL raises rather than answering.</summary>
+        public bool IsFault
+        {
+            get { return _fault != null; }
+        }
+
+        /// <summary>The exception this TTL raises.</summary>
+        public Exception Fault()
+        {
+            return _fault();
         }
 
         public IPStatus Status { get; private set; }
@@ -131,7 +161,8 @@ namespace RmmTraceroute.Core.Tests.Fakes
                 IPStatus.TtlExpired,
                 (ttl, attempt) => Router(ttl),
                 latencyMs,
-                false);
+                false,
+                null);
         }
 
         /// <summary>
@@ -144,19 +175,27 @@ namespace RmmTraceroute.Core.Tests.Fakes
                 IPStatus.TtlExpired,
                 (ttl, attempt) => responders[attempt % responders.Length],
                 latencyMs,
-                false);
+                false,
+                null);
         }
 
         /// <summary>The destination itself answering.</summary>
         public static ScriptedReply Success(IPAddress destination, Func<int, int> latencyMs)
         {
-            return new ScriptedReply(IPStatus.Success, (ttl, attempt) => destination, latencyMs, false);
+            return new ScriptedReply(
+                IPStatus.Success, (ttl, attempt) => destination, latencyMs, false, null);
         }
 
         /// <summary>A hop that generates no ICMP error at all.</summary>
         public static ScriptedReply Silent()
         {
-            return new ScriptedReply(IPStatus.TimedOut, null, ttl => 0, true);
+            return new ScriptedReply(IPStatus.TimedOut, null, ttl => 0, true, null);
+        }
+
+        /// <summary>A TTL whose probe raises instead of answering (spec criterion 6).</summary>
+        public static ScriptedReply Throws(Func<Exception> fault)
+        {
+            return new ScriptedReply(IPStatus.Unknown, null, ttl => 0, false, fault);
         }
 
         /// <summary>The synthetic router address for a TTL: 10.0.0.&lt;ttl&gt;.</summary>

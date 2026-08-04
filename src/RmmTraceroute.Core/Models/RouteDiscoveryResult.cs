@@ -49,6 +49,13 @@ namespace RmmTraceroute.Core.Models
         /// <summary>Wall-clock duration of the discovery sweep.</summary>
         public TimeSpan Elapsed { get; set; }
 
+        /// <summary>
+        /// True when the global deadline ended the sweep before every probe settled. The hops
+        /// present are still real observations — whether that is an execution failure depends on
+        /// whether any survived, not on the timeout itself (spec criteria 8 and 12).
+        /// </summary>
+        public bool TimedOutGlobally { get; set; }
+
         /// <summary>Per-TTL observations, ordered by TTL.</summary>
         public List<HopDiscoveryResult> Hops { get; set; }
 

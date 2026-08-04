@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
@@ -62,7 +63,7 @@ namespace RmmTraceroute.Core.Discovery
             var payload = new byte[options.PayloadBytes];
             var stopwatch = Stopwatch.StartNew();
 
-            List<Task<ProbeResult>> dispatched = await DispatchAsync(
+            List<DispatchedProbe> dispatched = await DispatchAsync(
                 destination, options, payload, cancellationToken).ConfigureAwait(false);
 
             bool completed = await AwaitWithDeadlineAsync(dispatched, options, cancellationToken)
@@ -73,9 +74,17 @@ namespace RmmTraceroute.Core.Discovery
 
             if (!completed)
             {
-                // Partial results are a result (spec criterion 12). Full global-timeout
-                // lifecycle handling is Phase 2; what matters here is that the run ends.
-                result.Warnings.Add("Global timeout elapsed; results are partial.");
+                // Partial results are a result (spec criterion 12): a global timeout that still
+                // produced usable hop data is not an execution failure.
+                int outstanding = dispatched.Count(d => d.Task.Status != TaskStatus.RanToCompletion);
+                result.TimedOutGlobally = true;
+                result.Warnings.Add(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Global timeout of {0}s elapsed; {1} of {2} probes did not complete and the "
+                        + "results are partial.",
+                    options.GlobalTimeoutSeconds,
+                    outstanding,
+                    dispatched.Count));
             }
 
             Summarize(result, dispatched, destination);
@@ -87,13 +96,13 @@ namespace RmmTraceroute.Core.Discovery
         /// awaiting any reply. The stagger reduces burstiness and the chance of tripping ICMP
         /// policing (handoff section 20.3); it does not make the sweep sequential.
         /// </summary>
-        private async Task<List<Task<ProbeResult>>> DispatchAsync(
+        private async Task<List<DispatchedProbe>> DispatchAsync(
             IPAddress destination,
             RouteDiscoveryOptions options,
             byte[] payload,
             CancellationToken cancellationToken)
         {
-            var dispatched = new List<Task<ProbeResult>>(options.MaxHops);
+            var dispatched = new List<DispatchedProbe>(options.MaxHops);
 
             int probesPerTtl = options.ProbesPerTtl < 1 ? 1 : options.ProbesPerTtl;
             int total = options.MaxHops * probesPerTtl;
@@ -108,8 +117,15 @@ namespace RmmTraceroute.Core.Discovery
                         return dispatched;
                     }
 
-                    dispatched.Add(_probe.SendAsync(
-                        destination, ttl, options.PerProbeTimeoutMs, payload, cancellationToken));
+                    // The TTL and sequence are recorded alongside the task rather than read back
+                    // off its result, because a probe that faults or never settles has no result
+                    // to read and still has to be reported at its own TTL (spec criteria 6 and 8).
+                    dispatched.Add(new DispatchedProbe(
+                        ttl,
+                        sequence,
+                        destination,
+                        _probe.SendAsync(
+                            destination, ttl, options.PerProbeTimeoutMs, payload, cancellationToken)));
                     sent++;
 
                     bool isLast = sent == total;
@@ -139,37 +155,88 @@ namespace RmmTraceroute.Core.Discovery
         ///
         /// .NET Framework 4.8 has no cancellation-token overload of <c>SendPingAsync</c>
         /// (spec criterion 19), so the deadline is a <c>Task.WhenAny</c> race rather than a
-        /// token passed down.
+        /// token passed down. Losing that race means probes are still in flight when this
+        /// returns, and an abandoned send can fault long afterwards — so every task is handed
+        /// to an observing continuation before returning, whether it has settled or not. An
+        /// exception nobody observes is rethrown from the finalizer thread, which in an RMM
+        /// component happens during shutdown with no one watching (spec criterion 8).
         /// </summary>
         private static async Task<bool> AwaitWithDeadlineAsync(
-            List<Task<ProbeResult>> dispatched,
+            List<DispatchedProbe> dispatched,
             RouteDiscoveryOptions options,
             CancellationToken cancellationToken)
         {
-            Task all = Task.WhenAll(dispatched);
+            Task all = Task.WhenAll(dispatched.Select(d => d.Task));
+            bool completed;
 
             if (options.GlobalTimeoutSeconds <= 0)
             {
-                await all.ConfigureAwait(false);
-                return true;
+                await SuppressAsync(all).ConfigureAwait(false);
+                completed = true;
             }
-
-            using (var deadlineCancellation = new CancellationTokenSource())
+            else
             {
-                Task deadline = Task.Delay(
-                    TimeSpan.FromSeconds(options.GlobalTimeoutSeconds), deadlineCancellation.Token);
-
-                Task winner = await Task.WhenAny(all, deadline).ConfigureAwait(false);
-                deadlineCancellation.Cancel();
-
-                if (!ReferenceEquals(winner, all))
+                using (var deadlineCancellation = new CancellationTokenSource())
                 {
-                    return false;
-                }
+                    Task deadline = Task.Delay(
+                        TimeSpan.FromSeconds(options.GlobalTimeoutSeconds), deadlineCancellation.Token);
 
-                await all.ConfigureAwait(false);
-                return true;
+                    Task winner = await Task.WhenAny(all, deadline).ConfigureAwait(false);
+                    deadlineCancellation.Cancel();
+
+                    completed = ReferenceEquals(winner, all);
+                    if (completed)
+                    {
+                        await SuppressAsync(all).ConfigureAwait(false);
+                    }
+                }
             }
+
+            Observe(all);
+            foreach (DispatchedProbe probe in dispatched)
+            {
+                Observe(probe.Task);
+            }
+
+            return completed;
+        }
+
+        /// <summary>
+        /// Awaits a task for completion only. A faulting probe is a structured record, not a
+        /// thrown exception (spec criterion 6): <see cref="Summarize"/> reads only the tasks that
+        /// ran to completion, so one bad probe must not take the batch with it — even if a future
+        /// <see cref="IIcmpProbe"/> implementation lets an exception escape.
+        /// </summary>
+        private static async Task SuppressAsync(Task task)
+        {
+            try
+            {
+                await task.ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // Deliberately swallowed; awaiting is itself the act of observing.
+            }
+        }
+
+        /// <summary>
+        /// Attaches a continuation that reads the task's exception, so a fault arriving after this
+        /// run has returned is still observed rather than reaching the finalizer.
+        /// </summary>
+        private static void Observe(Task task)
+        {
+            task.ContinueWith(
+                t =>
+                {
+                    if (t.IsFaulted)
+                    {
+                        Exception ignored = t.Exception;
+                        GC.KeepAlive(ignored);
+                    }
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
 
         /// <summary>
@@ -177,14 +244,15 @@ namespace RmmTraceroute.Core.Discovery
         /// </summary>
         private static void Summarize(
             RouteDiscoveryResult result,
-            List<Task<ProbeResult>> dispatched,
+            List<DispatchedProbe> dispatched,
             IPAddress destination)
         {
-            // A probe still running when the deadline expired contributes nothing rather than
-            // blocking. IIcmpProbe never faults, so a completed task always has a result.
+            // Every dispatched probe produces a record, including the ones that failed and the
+            // ones still in flight when the deadline expired. Dropping them would silently
+            // shorten the route and make a TTL that was probed indistinguishable from one that
+            // never was (spec criteria 6 and 8, handoff section 32.2).
             List<ProbeResult> probes = dispatched
-                .Where(t => t.Status == TaskStatus.RanToCompletion)
-                .Select(t => t.Result)
+                .Select(d => d.ToResult())
                 .OrderBy(p => p.Ttl)
                 .ThenBy(p => p.Sequence)
                 .ToList();
@@ -249,6 +317,77 @@ namespace RmmTraceroute.Core.Discovery
             return probe.Status == IPStatus.Success
                 && probe.Responder != null
                 && probe.Responder.Equals(destination);
+        }
+
+        /// <summary>
+        /// One in-flight probe, paired with the TTL and sequence it was sent for.
+        ///
+        /// <see cref="ToResult"/> is what makes criteria 6 and 8 hold at the service level rather
+        /// than only inside <c>SystemPingProbe</c>: a faulted task becomes a structured failure
+        /// record, and one that never settled becomes a global-timeout record. Neither is allowed
+        /// to escape as an exception, and neither is allowed to simply vanish from the route.
+        /// </summary>
+        private sealed class DispatchedProbe
+        {
+            private readonly DateTime _sentUtc;
+
+            public DispatchedProbe(int ttl, int sequence, IPAddress destination, Task<ProbeResult> task)
+            {
+                Ttl = ttl;
+                Sequence = sequence;
+                Destination = destination;
+                Task = task;
+                _sentUtc = DateTime.UtcNow;
+            }
+
+            public int Ttl { get; private set; }
+
+            public int Sequence { get; private set; }
+
+            public IPAddress Destination { get; private set; }
+
+            public Task<ProbeResult> Task { get; private set; }
+
+            public ProbeResult ToResult()
+            {
+                if (Task.Status == TaskStatus.RanToCompletion)
+                {
+                    return Task.Result;
+                }
+
+                var result = new ProbeResult
+                {
+                    Ttl = Ttl,
+                    Sequence = Sequence,
+                    Destination = Destination,
+                    Responder = null,
+                    Status = IPStatus.Unknown,
+                    RoundTripTimeMs = null,
+                    SentUtc = _sentUtc,
+                    CompletedUtc = DateTime.UtcNow,
+                };
+
+                if (Task.IsFaulted)
+                {
+                    // The innermost exception carries the useful detail. The exception object
+                    // itself is never retained and never serialized (spec criterion 6).
+                    Exception root = Task.Exception.GetBaseException();
+                    while (root.InnerException != null)
+                    {
+                        root = root.InnerException;
+                    }
+
+                    result.ErrorType = root.GetType().Name;
+                    result.ErrorMessage = root.Message;
+                    return result;
+                }
+
+                result.ErrorType = ProbeResult.GlobalTimeoutErrorType;
+                result.ErrorMessage =
+                    "The probe had not completed when the global timeout elapsed. This is a "
+                        + "truncated measurement, not an observation about this hop.";
+                return result;
+            }
         }
     }
 }

@@ -31,6 +31,7 @@ namespace RmmTraceroute.Core.Probing
     public sealed class SystemPingProbe : IIcmpProbe
     {
         private readonly bool _dontFragment;
+        private readonly Func<Ping> _pingFactory;
 
         public SystemPingProbe()
             : this(false)
@@ -42,8 +43,19 @@ namespace RmmTraceroute.Core.Probing
         /// pending lab testing (doc/decisions.md, open items).
         /// </param>
         public SystemPingProbe(bool dontFragment)
+            : this(dontFragment, () => new Ping())
+        {
+        }
+
+        /// <summary>
+        /// Test seam. The factory exists so criterion 7 — concurrent probes never share a
+        /// <see cref="Ping"/> instance — can be asserted rather than assumed from reading the
+        /// <c>new Ping()</c> above, and asserted without sending a packet.
+        /// </summary>
+        internal SystemPingProbe(bool dontFragment, Func<Ping> pingFactory)
         {
             _dontFragment = dontFragment;
+            _pingFactory = pingFactory;
         }
 
         public async Task<ProbeResult> SendAsync(
@@ -63,7 +75,11 @@ namespace RmmTraceroute.Core.Probing
             };
 
             var stopwatch = Stopwatch.StartNew();
-            var ping = new Ping();
+
+            // A fresh instance per probe, never a shared or pooled one. Discovery deliberately
+            // overlaps every TTL, and overlapping sends on one Ping throw
+            // InvalidOperationException (spec criterion 7).
+            Ping ping = _pingFactory();
             bool disposeHere = true;
 
             try

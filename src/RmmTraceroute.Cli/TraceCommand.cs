@@ -77,6 +77,15 @@ namespace RmmTraceroute.Cli
 
             result.ResolvedCandidates.AddRange(resolution.Candidates);
 
+            if (result.TimedOutGlobally && !HasUsableHopData(result))
+            {
+                // A timeout that measured nothing is an execution failure; one that measured
+                // something is exit 1, because partial results are a result (spec criterion 12).
+                error.WriteLine(
+                    "The global timeout elapsed before any hop produced a usable observation.");
+                return ExitCodes.GlobalTimeout;
+            }
+
             if (LocalIcmpUnavailable(result))
             {
                 error.WriteLine(
@@ -99,8 +108,25 @@ namespace RmmTraceroute.Cli
         /// </summary>
         private static bool LocalIcmpUnavailable(RouteDiscoveryResult result)
         {
-            ProbeResult[] probes = result.Hops.SelectMany(h => h.Probes).ToArray();
+            // A probe cut short by the global deadline never reached the local ICMP stack, so it
+            // is no evidence either way about whether that stack works.
+            ProbeResult[] probes = result.Hops
+                .SelectMany(h => h.Probes)
+                .Where(p => p.ErrorType != ProbeResult.GlobalTimeoutErrorType)
+                .ToArray();
+
             return probes.Length > 0 && probes.All(p => p.ErrorType != null);
+        }
+
+        /// <summary>
+        /// True when at least one probe produced a real ICMP outcome — a reply, or a timeout that
+        /// the probe itself observed. Probes cut short by the global deadline measured nothing.
+        /// </summary>
+        private static bool HasUsableHopData(RouteDiscoveryResult result)
+        {
+            return result.Hops
+                .SelectMany(h => h.Probes)
+                .Any(p => p.ErrorType == null);
         }
     }
 
