@@ -1,40 +1,75 @@
 using System;
+using System.IO;
+using System.Threading;
 
 namespace RmmTraceroute.Cli
 {
     /// <summary>
-    /// Entry point. Nothing is implemented yet: this is the Phase 0 skeleton, present so the
-    /// solution builds and the CI gate has something real to act on. Route discovery arrives in
-    /// Phase 1, gated on the acceptance criteria in doc/spec.md.
+    /// Entry point. Milestone 1 implements <c>trace</c>: IPv4 route discovery with text output
+    /// and the banded exit codes. JSON output is Phase 2.
+    ///
+    /// Nothing here ever reads standard input, under any argument combination
+    /// (spec criterion 17). An RMM component runs unattended as LocalSystem with no interactive
+    /// desktop; a prompt would hang until the agent killed it.
     /// </summary>
     public static class Program
     {
         public static int Main(string[] args)
         {
+            return Run(args, Console.Out, Console.Error);
+        }
+
+        /// <summary>
+        /// The testable entry point: same behaviour as <see cref="Main"/>, with the console
+        /// injected.
+        /// </summary>
+        public static int Run(string[] args, TextWriter output, TextWriter error)
+        {
+            ParseResult parsed = ArgumentParser.Parse(args);
+
+            if (parsed.UsageOnly)
+            {
+                if (IsVersionRequest(args))
+                {
+                    output.WriteLine(ProductVersion);
+                }
+                else
+                {
+                    WriteUsage(output);
+                }
+
+                return ExitCodes.DestinationReached;
+            }
+
+            if (!parsed.IsValid)
+            {
+                error.WriteLine(parsed.Error);
+                WriteUsage(error);
+                return parsed.ExitCode;
+            }
+
+            try
+            {
+                return TraceCommand.CreateDefault()
+                    .RunAsync(parsed.Arguments, output, error, CancellationToken.None)
+                    .GetAwaiter()
+                    .GetResult();
+            }
+            catch (Exception ex)
+            {
+                error.WriteLine("Unexpected internal error: " + ex.GetType().Name + ": " + ex.Message);
+                return ExitCodes.InternalError;
+            }
+        }
+
+        private static bool IsVersionRequest(string[] args)
+        {
             if (args == null || args.Length == 0)
             {
-                WriteUsage();
-                return ExitCodes.InvalidArguments;
+                return false;
             }
 
-            switch (args[0])
-            {
-                case "version":
-                case "--version":
-                    Console.Out.WriteLine(ProductVersion);
-                    return ExitCodes.DestinationReached;
-
-                case "help":
-                case "--help":
-                case "-h":
-                    WriteUsage();
-                    return ExitCodes.DestinationReached;
-
-                default:
-                    Console.Error.WriteLine(
-                        "rmm-traceroute: not implemented yet. See doc/plan.md Phase 1.");
-                    return ExitCodes.InvalidArguments;
-            }
+            return args[0] == "version" || args[0] == "--version";
         }
 
         /// <summary>
@@ -46,17 +81,31 @@ namespace RmmTraceroute.Cli
             get { return "0.1.0"; }
         }
 
-        private static void WriteUsage()
+        private static void WriteUsage(TextWriter writer)
         {
-            Console.Out.WriteLine("rmm-traceroute " + ProductVersion);
-            Console.Out.WriteLine();
-            Console.Out.WriteLine("Usage: rmm-traceroute <command> <target> [options]");
-            Console.Out.WriteLine();
-            Console.Out.WriteLine("Commands:");
-            Console.Out.WriteLine("  trace     Quick route discovery        (Phase 1, not implemented)");
-            Console.Out.WriteLine("  analyze   Extended path analysis       (Phase 4, not implemented)");
-            Console.Out.WriteLine("  version   Print the version and exit");
-            Console.Out.WriteLine("  help      Print this message and exit");
+            writer.WriteLine("rmm-traceroute " + ProductVersion);
+            writer.WriteLine();
+            writer.WriteLine("Usage: rmm-traceroute <command> <target> [options]");
+            writer.WriteLine();
+            writer.WriteLine("Commands:");
+            writer.WriteLine("  trace     Quick route discovery");
+            writer.WriteLine("  analyze   Extended path analysis       (Phase 4, not implemented)");
+            writer.WriteLine("  version   Print the version and exit");
+            writer.WriteLine("  help      Print this message and exit");
+            writer.WriteLine();
+            writer.WriteLine("Trace options:");
+            writer.WriteLine("  --max-hops <n>                Highest TTL to test        (default 30)");
+            writer.WriteLine("  --timeout-ms <n>              Per-probe timeout          (default 1200)");
+            writer.WriteLine("  --spacing-ms <n>              Delay between dispatches   (default 50)");
+            writer.WriteLine("  --probes-per-hop <n>          Probes at each TTL         (default 1)");
+            writer.WriteLine("  --payload-bytes <n>           Echo payload size          (default 32)");
+            writer.WriteLine("  --global-timeout-seconds <n>  Overall ceiling, 0 = none  (default 0)");
+            writer.WriteLine("  --ipv4                        IPv4 only (the only mode in this release)");
+            writer.WriteLine();
+            writer.WriteLine("Exit codes:");
+            writer.WriteLine("  0   ran; destination reached");
+            writer.WriteLine("  1   ran; destination not reached or inconclusive");
+            writer.WriteLine("  10+ could not run (see doc/spec.md criterion 12)");
         }
     }
 }
