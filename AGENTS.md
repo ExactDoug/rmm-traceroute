@@ -5,10 +5,25 @@ path-quality analysis, built for Datto RMM automation. Consumers are RMM compone
 technicians, not interactive users.
 
 ## Commands
-- Build:  dotnet build --configuration Release
-- Format: dotnet format --verify-no-changes
-- Test:   dotnet test --configuration Release
-- Run:    dotnet run --project src/RmmTraceroute.Cli -- trace example.com --json
+
+`net48` needs Windows, and there is no Linux `dotnet` on the WSL dev box. There **is** a
+Windows-side SDK — the same 10.0.300 CI uses — and it reaches this ext4 tree over the `\\wsl$`
+share, so the full loop runs locally. Do not assume CI is the only build.
+
+```bash
+P='\\wsl$\Ubuntu-24.04-Recovered\home\dmortensen\dev\projects\github\rmm-traceroute'
+dotnet.exe format "$P\\RMM-Traceroute.sln" --verify-no-changes
+dotnet.exe test   "$P\\RMM-Traceroute.sln" --configuration Release
+```
+
+Use `\\wsl$\`, never `\\wsl.localhost\` or a bare `wslpath -w` result — see the `winpath` rule in
+the global config. Run the built exe from a non-UNC cwd (`cd /mnt/c`), since `cmd.exe` refuses a
+UNC working directory.
+
+CI runs, in order: `dotnet restore`, `dotnet format --verify-no-changes`,
+`dotnet build --configuration Release --no-restore`, `dotnet test --configuration Release --no-build`.
+
+- Run: `rmm-traceroute.exe trace example.com` (built to `src/RmmTraceroute.Cli/bin/Release/net48/`)
 
 ## Rigor tier
 - **full-rigor** (supply-chain trust: signed binary executing on client endpoints as LocalSystem)
@@ -35,6 +50,19 @@ technicians, not interactive users.
   suffix behavior. Use %ProgramData% or %TEMP%.
 - Resolve the target exactly once per run. Re-resolving mid-run can silently change the path
   being measured.
+- Windows reports `PingReply.RoundtripTime` as **0** for a Time Exceeded reply. `SystemPingProbe`
+  substitutes a locally measured stopwatch value, or every intermediate hop prints as 0 ms.
+- The criterion 20 rate ceiling puts the **minimum `--spacing-ms` at 40**, above the handoff's
+  suggested floor of 25. The 50 ms default is compliant; `--spacing-ms 25` exits 10.
+- `dotnet format` rewrites `.ConfigureAwait(false)` out of xUnit test methods (xUnit1030). Omit it
+  in tests; keep it in library code.
+
+## State
+- **Phase 1 complete** (PR #2): `trace` does IPv4 discovery, text output, banded exit codes,
+  probe-budget pre-flight. **Phase 2 next**: JSON, global timeout, Ctrl+C, atomic file output.
+- `--json` and `analyze` currently exit 10 with a pointer to their phase. They are rejected on
+  purpose — an accepted flag that does nothing lets a component exit 0 having measured something
+  else.
 
 ## Related
 - Design reference (do not depend on at runtime): https://github.com/ExactDoug/pingtracer

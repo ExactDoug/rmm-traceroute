@@ -18,7 +18,18 @@ of this project as a Coherence Standard pilot — the gate is not retrofitted.
 Exit condition: an empty solution builds in CI, `dotnet format --verify-no-changes` passes, the
 test projects run (zero tests is acceptable), and a deliberately broken commit fails the check.
 
-## Phase 1 — Minimal route discovery
+## Phase 1 — Minimal route discovery (complete 2026-08-03, PR #2)
+
+**Status: IMPLEMENTED.** Criteria 1–5, 12 and 15–20 pass; 65 tests, CI green. Criterion 3 was
+written first and observed failing against a sequential stub before the sweep existed — the
+failure output is in PR #2. A live 30-hop trace including a silent hop completed in 1.88s.
+
+Carried out of this phase: criterion 3's elapsed bound does not discriminate at the 50 ms default
+spacing (dispatch spacing alone accounts for 1.5s of the 3.7s bound, and a fully sequential run
+slips under it). The test uses 10 ms spacing so the bound bites. The criterion is unchanged and
+the spec already anticipates it tightening once real timings exist; the measured timings now
+exist. Human decision, not an agent edit.
+
 
 `rmm-traceroute.exe trace <target>` — IPv4, DNS resolution, TTL 1..30 asynchronous sweep,
 per-probe timeout, dispatch spacing, destination-TTL detection, text output, exit codes, and the
