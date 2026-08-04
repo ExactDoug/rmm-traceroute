@@ -103,10 +103,22 @@ namespace RmmTraceroute.Cli
                 ? ExitCodes.DestinationReached
                 : ExitCodes.DestinationNotReached;
 
-            string json = null;
-            if (arguments.Json || arguments.OutputPath != null)
+            // The file is written before stdout, because writing it can change the exit code and
+            // the document carries that code. Emitting stdout first produced a document claiming
+            // exitCode 0 from a process that went on to exit 19 — and stdout is the intended way
+            // to read this tool, so a consumer parsing it would conclude the run had succeeded.
+            // The field is worth nothing if it can disagree with the status it names.
+            if (arguments.OutputPath != null)
             {
-                json = JsonReportWriter.Serialize(result, budget, ToolVersion, exitCode);
+                string fileJson = JsonReportWriter.Serialize(result, budget, ToolVersion, exitCode);
+                if (!TryWriteOutputFile(arguments.OutputPath, fileJson, error))
+                {
+                    // The diagnostic ran, but the caller asked for a file and did not get one.
+                    // Silently exiting 0 would let a component believe a document exists at that
+                    // path. No file survives this branch, so the code it would have carried
+                    // cannot be read anywhere.
+                    exitCode = ExitCodes.InternalError;
+                }
             }
 
             if (arguments.Json)
@@ -114,7 +126,7 @@ namespace RmmTraceroute.Cli
                 // Criterion 11: stdout is the document and nothing else. Every diagnostic in this
                 // method already writes to stderr, and the warnings are repeated there so a
                 // technician watching the console still sees them.
-                output.WriteLine(json);
+                output.WriteLine(JsonReportWriter.Serialize(result, budget, ToolVersion, exitCode));
 
                 foreach (string warning in result.Warnings)
                 {
@@ -124,13 +136,6 @@ namespace RmmTraceroute.Cli
             else
             {
                 TextReportWriter.Write(output, result, budget);
-            }
-
-            if (arguments.OutputPath != null && !TryWriteOutputFile(arguments.OutputPath, json, error))
-            {
-                // The diagnostic ran, but the caller asked for a file and did not get one. Silently
-                // exiting 0 would let a component believe a document exists at that path.
-                return ExitCodes.InternalError;
             }
 
             return exitCode;

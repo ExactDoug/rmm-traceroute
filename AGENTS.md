@@ -62,11 +62,21 @@ CI runs, in order: `dotnet restore`, `dotnet format --verify-no-changes`,
   task. Unit tests cannot see this — it only shows up running the exe.
 - The global timeout is measured from the start of the run, not from the end of dispatch. At the
   default 50 ms spacing a 30-hop sweep spends 1.5s dispatching, so the two differ by more than
-  the timeout itself.
+  the timeout itself. The stagger *between* sends is bounded by the deadline too — checking the
+  budget before each send is not enough, because the wait after it runs to completion regardless.
+- Cancelling the probes at the deadline destroys the evidence of which ones were outstanding: a
+  real probe honours the token by **completing** with a cancelled record, so a moment later every
+  task has run to completion. Snapshot `OutstandingAtDeadline` *before* `Cancel()`. Reading task
+  state afterwards reports "0 of N probes did not complete" from the run that just timed out.
+- A cancelled probe records `ProbeResult.CancelledErrorType`, never an exception type name.
+  `TraceCommand.LocalIcmpUnavailable` filters on that constant to tell "cut short" from "this
+  host cannot ping"; a bare string slips through and reads as a broken ICMP stack.
+- Write the `--output` file **before** stdout. The document carries `exitCode`, and a failed file
+  write changes it — emit stdout first and the document claims 0 from a process that exits 19.
 
 ## State
 - **Phase 2 complete**: JSON output (`--json`, `--output`), global timeout, Ctrl+C, structured
-  probe-failure records, atomic file writes. 90 tests. **Phase 3 next**: destination statistics.
+  probe-failure records, atomic file writes. 95 tests. **Phase 3 next**: destination statistics.
 - `analyze` still exits 10 with a pointer to Phase 4. Unimplemented options are rejected on
   purpose — an accepted flag that does nothing lets a component exit 0 having measured something
   else.

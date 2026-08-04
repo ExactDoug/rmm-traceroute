@@ -105,7 +105,13 @@ namespace RmmTraceroute.Core.Probing
                         DetachAndDispose(send, ping);
 
                         result.Status = IPStatus.Unknown;
-                        result.ErrorType = "OperationCanceledException";
+
+                        // The shared constant, not the exception's type name. Nothing failed here:
+                        // the run was told to stop. TraceCommand's local-ICMP check filters on
+                        // exactly this value to tell "cut short" from "this host cannot ping", so
+                        // an exception-shaped string would make a cancelled run look like a broken
+                        // ICMP stack and report it to a technician as one.
+                        result.ErrorType = ProbeResult.CancelledErrorType;
                         result.ErrorMessage = "The probe was cancelled before a reply arrived.";
                         return Complete(result, stopwatch);
                     }

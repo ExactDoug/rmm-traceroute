@@ -186,6 +186,36 @@ namespace RmmTraceroute.Cli.Tests
             Assert.Contains("Could not write --output file", error.ToString());
         }
 
+        /// <summary>
+        /// Codex finding on PR #3: the <c>exitCode</c> in the document must be the code the
+        /// process actually returns.
+        ///
+        /// The document was serialized and written to stdout before the <c>--output</c> write was
+        /// attempted, so an unwritable path produced a document claiming <c>exitCode</c> 0 from a
+        /// process that exited 19. A consumer that parses stdout — the intended way to read this
+        /// tool — would conclude the run succeeded. The field is worth nothing if it can disagree
+        /// with the exit status it names.
+        /// </summary>
+        [Fact]
+        public async Task TheReportedExitCodeMatchesTheProcessExitCodeWhenTheOutputFileFails()
+        {
+            string path = Path.Combine(_directory, "adirectory");
+            Directory.CreateDirectory(path);
+
+            var command = new TraceCommand(new CountingProbe(3), new StubResolver("203.0.113.5"));
+            var output = new StringWriter();
+            var error = new StringWriter();
+
+            int exitCode = await command.RunAsync(
+                Arguments(true, path), output, error, CancellationToken.None);
+
+            Assert.Equal(ExitCodes.InternalError, exitCode);
+
+            // Still a pure, parseable document on stdout — the diagnostic did run.
+            JObject document = JObject.Parse(output.ToString());
+            Assert.Equal(exitCode, (int)document["exitCode"]);
+        }
+
         private sealed class FailingResolver : IHostResolver
         {
             public IPAddress[] Resolve(string host)

@@ -163,6 +163,173 @@ namespace RmmTraceroute.Core.Tests
         }
 
         /// <summary>
+        /// Codex finding on PR #3: a probe that settles during the cleanup grace must still be
+        /// reported as outstanding at the deadline.
+        ///
+        /// The deadline cancels the run's probes and waits 250 ms for them. A real
+        /// <c>SystemPingProbe</c> honours that by returning a completed <c>Cancelled</c> record, so
+        /// by the time <c>Summarize</c> runs the task has run to completion — and a service that
+        /// decides "did this finish?" by re-reading task state afterwards concludes nothing was
+        /// outstanding. The run then reports "0 of 6 probes did not complete" while also reporting
+        /// that it timed out, and the probe records say a cancellation happened rather than that
+        /// the deadline cut the measurement short (doc/decisions.md 2026-08-04 item 1).
+        ///
+        /// Whether a probe was outstanding is a fact about the instant the deadline fired, so it
+        /// has to be captured then.
+        /// </summary>
+        [Fact]
+        public async Task ProbesThatSettleDuringTheCleanupGraceAreStillReportedAsCutShort()
+        {
+            // TTLs 3, 4 and 5 hang until cancelled, then complete promptly — the real probe's
+            // behaviour, and the behaviour scenario G's never-completing fake cannot produce.
+            var probe = new HangingIcmpProbe("RMMTR-CLEANUP-" + Guid.NewGuid().ToString("N"), 3, 4, 5)
+            {
+                CompletesOnCancellation = true,
+            };
+
+            var options = new RouteDiscoveryOptions
+            {
+                MaxHops = 6,
+                PerProbeTimeoutMs = 200,
+                DispatchSpacingMs = 0,
+                ProbesPerTtl = 1,
+                GlobalTimeoutSeconds = 1,
+            };
+
+            RouteDiscoveryResult result = await new RouteDiscoveryService(probe)
+                .DiscoverAsync("hanging.invalid", Destination, options, CancellationToken.None);
+
+            Assert.True(result.TimedOutGlobally, "The 1s deadline should have won.");
+
+            // The three hanging TTLs are truncated measurements, not cancellations and not
+            // observations about those hops.
+            foreach (int ttl in new[] { 3, 4, 5 })
+            {
+                ProbeResult cut = Assert.Single(result.Hops.Single(h => h.Ttl == ttl).Probes);
+                Assert.Equal(ProbeResult.GlobalTimeoutErrorType, cut.ErrorType);
+                Assert.Null(cut.Responder);
+            }
+
+            // The TTLs that answered before the deadline are untouched.
+            Assert.Null(Assert.Single(result.Hops.Single(h => h.Ttl == 2).Probes).ErrorType);
+
+            // And the warning counts what was actually outstanding rather than re-reading task
+            // state after the cleanup grace has let those tasks finish.
+            Assert.Contains(result.Warnings, w => w.IndexOf("3 of 6 probes", StringComparison.Ordinal) >= 0);
+        }
+
+        /// <summary>
+        /// Codex finding on PR #3: the dispatch stagger must not outlive the deadline.
+        ///
+        /// Dispatch checks the budget before each send, but the delay between sends was unbounded,
+        /// so a run could sit inside a single <c>Task.Delay(spacing)</c> long after its ceiling had
+        /// passed. At the 50 ms default the overrun is invisible; <c>--spacing-ms</c> is a caller
+        /// option, and a ceiling that can be exceeded by an unrelated option is not a ceiling
+        /// (doc/decisions.md 2026-08-04 item 4).
+        /// </summary>
+        [Fact]
+        public async Task TheDispatchStaggerCannotOutliveTheDeadline()
+        {
+            // One 5s stagger between sends against a 1s ceiling: the delay alone would overrun it
+            // five-fold.
+            var probe = new ScriptedIcmpProbe(ScriptedReply.TtlExpired(ttl => 1));
+            var options = new RouteDiscoveryOptions
+            {
+                MaxHops = 4,
+                PerProbeTimeoutMs = 200,
+                DispatchSpacingMs = 5000,
+                ProbesPerTtl = 1,
+                GlobalTimeoutSeconds = 1,
+            };
+
+            var stopwatch = Stopwatch.StartNew();
+            RouteDiscoveryResult result = await new RouteDiscoveryService(probe)
+                .DiscoverAsync("slow.invalid", Destination, options, CancellationToken.None);
+            stopwatch.Stop();
+
+            Assert.True(
+                stopwatch.Elapsed < TimeSpan.FromSeconds(3),
+                "The run must end at its 1s ceiling, not after a full 5s stagger; took "
+                    + stopwatch.Elapsed);
+            Assert.True(result.TimedOutGlobally, "The 1s deadline should have won.");
+        }
+
+        /// <summary>
+        /// Codex finding on PR #3: <c>maximumTtlTested</c> must report what was tested.
+        ///
+        /// The field was initialized from <c>--max-hops</c> before dispatch and never corrected,
+        /// so a run cut short after four sends still claimed to have tested thirty TTLs. A
+        /// consumer reading the JSON cannot tell a TTL that was probed and stayed silent from one
+        /// that was never probed at all — the same distinction doc/decisions.md 2026-08-04 item 1
+        /// exists to preserve, one level up.
+        /// </summary>
+        [Fact]
+        public async Task MaximumTtlTestedReportsWhatWasActuallyDispatched()
+        {
+            var probe = new ScriptedIcmpProbe(ScriptedReply.TtlExpired(ttl => 1));
+            var options = new RouteDiscoveryOptions
+            {
+                MaxHops = 30,
+                PerProbeTimeoutMs = 200,
+                DispatchSpacingMs = 100,
+                ProbesPerTtl = 1,
+                GlobalTimeoutSeconds = 1,
+            };
+
+            RouteDiscoveryResult result = await new RouteDiscoveryService(probe)
+                .DiscoverAsync("slow.invalid", Destination, options, CancellationToken.None);
+
+            Assert.True(result.TimedOutGlobally, "The 1s deadline should have won.");
+            Assert.True(result.MaximumTtlTested < 30, "Fewer than 30 TTLs were dispatched.");
+            Assert.Equal(result.Hops.Max(h => h.Ttl), result.MaximumTtlTested);
+        }
+
+        /// <summary>
+        /// Codex finding on PR #3, round 2: the timeout warning must not contradict itself.
+        ///
+        /// A run can hit its ceiling with nothing outstanding — the deadline is spent staggering
+        /// dispatch, and every probe that was sent has already answered. That is a real and
+        /// deterministic outcome, not a race, and the run is still partial because the TTLs above
+        /// the last one dispatched were never probed at all. Saying "0 of 10 probes did not
+        /// complete and the results are partial" states a contradiction and tells a technician
+        /// nothing about which half of it to believe.
+        ///
+        /// Probes that settle between the deadline firing and the run giving up keep their
+        /// measurements — a reply that genuinely arrived is data, and discarding it would be the
+        /// worse error. So the count can legitimately be zero, and the wording has to survive it.
+        /// </summary>
+        [Fact]
+        public async Task ATimeoutWithNothingOutstandingSaysSoRatherThanReportingZeroOfN()
+        {
+            // Replies are synchronous, so nothing is ever in flight; the 1s ceiling is consumed
+            // entirely by the 100 ms stagger.
+            var probe = new ScriptedIcmpProbe(ScriptedReply.TtlExpired(ttl => 1));
+            var options = new RouteDiscoveryOptions
+            {
+                MaxHops = 30,
+                PerProbeTimeoutMs = 200,
+                DispatchSpacingMs = 100,
+                ProbesPerTtl = 1,
+                GlobalTimeoutSeconds = 1,
+            };
+
+            RouteDiscoveryResult result = await new RouteDiscoveryService(probe)
+                .DiscoverAsync("slow.invalid", Destination, options, CancellationToken.None);
+
+            Assert.True(result.TimedOutGlobally, "The 1s deadline should have won.");
+
+            // Every probe that was dispatched answered, so none is recorded as cut short.
+            Assert.DoesNotContain(
+                result.Hops.SelectMany(h => h.Probes),
+                p => p.ErrorType == ProbeResult.GlobalTimeoutErrorType);
+
+            // The warning must therefore not claim any probe failed to complete.
+            string warning = Assert.Single(result.Warnings);
+            Assert.DoesNotContain("0 of", warning, StringComparison.Ordinal);
+            Assert.Contains("timeout", warning, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
         /// Forces the finalizer to run the abandoned tasks. Repeated because a task freed during
         /// one pass is only finalized on the next.
         /// </summary>

@@ -30,6 +30,12 @@ namespace RmmTraceroute.Core.Discovery
         /// </summary>
         private static readonly TimeSpan CleanupGrace = TimeSpan.FromMilliseconds(250);
 
+        /// <summary>
+        /// The floor below which a remaining budget counts as spent, because <c>Task.Delay</c>
+        /// resolves to whole milliseconds and anything smaller becomes a delay of zero.
+        /// </summary>
+        private static readonly TimeSpan OneMillisecond = TimeSpan.FromMilliseconds(1);
+
         private readonly IIcmpProbe _probe;
 
         public RouteDiscoveryService(IIcmpProbe probe)
@@ -99,19 +105,51 @@ namespace RmmTraceroute.Core.Discovery
             result.Elapsed = stopwatch.Elapsed;
             result.CompletedUtc = DateTime.UtcNow;
 
+            // What was tested is what was dispatched, not what was configured. A run cut short
+            // after four sends that still reported thirty would make a TTL that was probed
+            // indistinguishable from one that never was — the same distinction the per-probe
+            // GlobalTimeout record exists to preserve, one level up.
+            result.MaximumTtlTested = dispatched.Count > 0 ? dispatched.Max(d => d.Ttl) : 0;
+
             if (!completed)
             {
                 // Partial results are a result (spec criterion 12): a global timeout that still
                 // produced usable hop data is not an execution failure.
-                int outstanding = dispatched.Count(d => d.Task.Status != TaskStatus.RanToCompletion);
+                //
+                // The count comes from the snapshot taken when the deadline fired, not from task
+                // state read now. Cancelling the probes lets most of them settle inside the
+                // cleanup grace, so re-reading state here would report that nothing was
+                // outstanding in the very run that timed out.
+                int outstanding = dispatched.Count(d => d.OutstandingAtDeadline);
                 result.TimedOutGlobally = true;
-                result.Warnings.Add(string.Format(
-                    CultureInfo.InvariantCulture,
-                    "Global timeout of {0}s elapsed; {1} of {2} probes did not complete and the "
-                        + "results are partial.",
-                    options.GlobalTimeoutSeconds,
-                    outstanding,
-                    dispatched.Count));
+
+                // Nothing outstanding is a real outcome, not a bug and not only a race: a ceiling
+                // spent staggering dispatch expires with every probe that was sent already
+                // answered. The run is still partial, because the TTLs above the last one
+                // dispatched were never probed at all — but saying "0 of 10 probes did not
+                // complete and the results are partial" states a contradiction and leaves a
+                // technician no way to tell which half to believe.
+                //
+                // A probe that settles between the deadline firing and this method resuming keeps
+                // its measurement rather than being relabelled: the reply genuinely arrived, and
+                // discarding real data to make the count tidier is the worse error. So the count
+                // can legitimately be zero and the wording has to survive it.
+                result.Warnings.Add(outstanding > 0
+                    ? string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Global timeout of {0}s elapsed; {1} of {2} probes did not complete and "
+                            + "the results are partial.",
+                        options.GlobalTimeoutSeconds,
+                        outstanding,
+                        dispatched.Count)
+                    : string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Global timeout of {0}s elapsed after {1} of {2} TTLs were probed; every "
+                            + "probe sent did complete, but the remaining TTLs were never tested "
+                            + "and the results are partial.",
+                        options.GlobalTimeoutSeconds,
+                        result.MaximumTtlTested,
+                        options.MaxHops));
             }
 
             if (cancellationToken.IsCancellationRequested)
@@ -172,9 +210,36 @@ namespace RmmTraceroute.Core.Discovery
                     bool isLast = sent == total;
                     if (!isLast && options.DispatchSpacingMs > 0)
                     {
+                        // The stagger is bounded by whatever is left of the deadline. Checking the
+                        // budget before each send is not enough on its own: the wait between sends
+                        // would still run to completion, so a run could sit inside one delay long
+                        // after its ceiling had passed. At the 50 ms default that overrun is
+                        // invisible, but --spacing-ms is a caller option, and a ceiling that an
+                        // unrelated option can exceed is not a ceiling.
+                        TimeSpan delay = TimeSpan.FromMilliseconds(options.DispatchSpacingMs);
+                        if (budget.HasValue)
+                        {
+                            TimeSpan remaining = budget.Value - stopwatch.Elapsed;
+
+                            // Under a millisecond counts as spent. Task.Delay resolves to whole
+                            // milliseconds, so a sub-millisecond remainder becomes a delay of zero
+                            // and the loop can fire several more probes back to back in the last
+                            // fraction of a millisecond — a burst, which is the one thing the
+                            // stagger exists to prevent (spec criterion 20).
+                            if (remaining < OneMillisecond)
+                            {
+                                return dispatched;
+                            }
+
+                            if (remaining < delay)
+                            {
+                                delay = remaining;
+                            }
+                        }
+
                         try
                         {
-                            await Task.Delay(options.DispatchSpacingMs, cancellationToken)
+                            await Task.Delay(delay, cancellationToken)
                                 .ConfigureAwait(false);
                         }
                         catch (OperationCanceledException)
@@ -243,6 +308,16 @@ namespace RmmTraceroute.Core.Discovery
 
             if (!completed)
             {
+                // Record which probes were still in flight *before* anything is cancelled.
+                // Whether a probe was outstanding is a fact about the instant the deadline fired,
+                // and cancelling is what destroys the evidence: a real probe honours the token by
+                // returning a completed record, so a moment later these tasks have all run to
+                // completion and nothing looks outstanding at all.
+                foreach (DispatchedProbe probe in dispatched)
+                {
+                    probe.OutstandingAtDeadline = !probe.Task.IsCompleted;
+                }
+
                 // Tell every probe still in flight to stop, then give it a bounded moment to do
                 // so (handoff section 32.3, step 4). Bounded because the point of the deadline is
                 // that the run ends: cleanup must not become a second, open-ended wait.
@@ -406,9 +481,20 @@ namespace RmmTraceroute.Core.Discovery
 
             public Task<ProbeResult> Task { get; private set; }
 
+            /// <summary>
+            /// True when this probe had not settled at the instant the global deadline fired.
+            /// Set once, there, and never recomputed — see the comment at the assignment.
+            /// </summary>
+            public bool OutstandingAtDeadline { get; set; }
+
             public ProbeResult ToResult()
             {
-                if (Task.Status == TaskStatus.RanToCompletion)
+                // A probe the deadline cut short is a truncated measurement whatever it managed to
+                // report afterwards. Honouring the cancellation it was sent during cleanup makes
+                // it *complete*, not *measured*, and recording it as a cancellation would name the
+                // service's own teardown rather than the reason the run ended
+                // (doc/decisions.md 2026-08-04 item 1).
+                if (Task.Status == TaskStatus.RanToCompletion && !OutstandingAtDeadline)
                 {
                     return Task.Result;
                 }
@@ -424,6 +510,19 @@ namespace RmmTraceroute.Core.Discovery
                     SentUtc = _sentUtc,
                     CompletedUtc = DateTime.UtcNow,
                 };
+
+                if (OutstandingAtDeadline)
+                {
+                    // Checked ahead of the fault and cancellation branches: an abandoned send that
+                    // faults afterwards is faulting because it was abandoned, and naming that
+                    // exception would describe the teardown instead of the deadline that caused
+                    // it. Nothing was measured either way.
+                    result.ErrorType = ProbeResult.GlobalTimeoutErrorType;
+                    result.ErrorMessage =
+                        "The probe had not completed when the global timeout elapsed. This is a "
+                            + "truncated measurement, not an observation about this hop.";
+                    return result;
+                }
 
                 if (Task.IsFaulted)
                 {

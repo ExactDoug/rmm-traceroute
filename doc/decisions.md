@@ -5,6 +5,77 @@ a later session does not re-litigate them.
 
 ---
 
+## 2026-08-04 — Phase 2 review round (PR #3)
+
+Four defects a cross-model review of the Phase 2 diff surfaced. None changes a ratified
+criterion; each is a case where the code did not yet mean what the criterion says.
+
+**1. Whether a probe was outstanding is recorded when the deadline fires, not read back
+afterwards.** The deadline cancels the run's probes and waits 250 ms for them, and a real probe
+honours that by *completing* with a cancelled record — so a moment later every task has run to
+completion and nothing looks outstanding. The run reported "0 of 6 probes did not complete"
+while also reporting that it timed out, and the per-probe records named the service's own
+teardown instead of the deadline. `DispatchedProbe.OutstandingAtDeadline` is now snapshotted
+before `Cancel()` and wins over whatever the task reports later, which is what item 1 below
+already said should happen.
+
+**Rejected:** widening the cleanup grace so probes finish "properly" (the deadline exists to
+bound the run); treating a cancelled record as equivalent to a `GlobalTimeout` one downstream
+(the difference is exactly what a reader needs — one is the caller stopping, the other is the
+ceiling).
+
+**2. The dispatch stagger is bounded by what remains of the deadline.** Dispatch checked the
+budget before each send, but the wait *between* sends ran to completion regardless, so a run
+could sit inside one `Task.Delay(--spacing-ms)` long after its ceiling had passed. At the 50 ms
+default the overrun is invisible; `--spacing-ms` is a caller option, and a ceiling an unrelated
+option can exceed is not a ceiling. Item 4 below is only half true until this holds.
+
+**3. `SystemPingProbe` records a cancelled probe as `ProbeResult.CancelledErrorType`, not as the
+literal `"OperationCanceledException"`.** The two producers of a cancelled record disagreed, and
+`TraceCommand.LocalIcmpUnavailable` filters on the constant to tell "cut short" from "this host
+cannot ping" — so the probe's own string slipped through a filter written to catch it. Latent
+rather than observed: the `HasUsableHopData` gate happens to return 13 first in every path that
+reaches it today. It is one refactor away from telling a technician their firewall is broken
+because they pressed Ctrl+C.
+
+**4. The `--output` file is written before stdout, because writing it can change the exit code.**
+The document carries `exitCode`, and it was serialized and emitted to stdout before the file
+write was attempted — so an unwritable path produced a document claiming `exitCode` 0 from a
+process that exited 19. stdout is the intended way to read this tool (criterion 11); a consumer
+parsing it would have concluded the run succeeded. The field is worth nothing if it can disagree
+with the status it names.
+
+**5. `maximumTtlTested` reports what was dispatched, not what was configured.** A run cut short
+after four sends still claimed thirty. That makes a TTL that was probed indistinguishable from
+one that never was — the distinction item 1 below exists to preserve, one level up.
+
+**6. A probe that settles after the deadline fired keeps its measurement; the warning is what
+gets fixed.** A second review round pointed out that probes can complete between the deadline
+firing and the awaiting method resuming, so they are not marked outstanding. That is correct
+behaviour and deliberately left alone — the reply genuinely arrived, and discarding real data to
+make a count tidier is the worse error. What was wrong is that the run could then emit "0 of 10
+probes did not complete and the results are partial", which contradicts itself. The zero case is
+not merely a race, either: a ceiling spent staggering dispatch expires with every probe sent
+already answered, deterministically. The warning now names the real condition — the sweep stopped
+before the remaining TTLs were probed at all.
+
+**Rejected:** snapshotting inside a synchronous continuation on the deadline task so the instant
+is exact (adds a concurrent writer to `OutstandingAtDeadline` racing the `all`-wins path, to
+relabel measurements that are genuinely valid); relabelling late arrivals as `GlobalTimeout`
+(throws away a real reply).
+
+**7. A remaining budget under one millisecond counts as spent.** `Task.Delay` resolves to whole
+milliseconds, so a sub-millisecond remainder became a delay of zero and dispatch could fire
+several probes back to back in the final fraction of a millisecond — a burst, which is the one
+thing the stagger exists to prevent (criterion 20).
+
+**Open, needs a human:** JSON property order is currently whatever `Dictionary<string, object>`
+yields. It is stable in practice and object member order is semantically irrelevant per
+RFC 8259, but no criterion requires byte-stability and nothing enforces it. If a consumer ever
+diffs documents byte-wise, that has to become an explicit contract first.
+
+---
+
 ## 2026-08-04 — Phase 2 implementation choices
 
 Five decisions the implementation forced. None changes a ratified criterion.

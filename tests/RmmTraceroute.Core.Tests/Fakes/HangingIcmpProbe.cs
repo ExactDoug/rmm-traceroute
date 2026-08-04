@@ -44,6 +44,18 @@ namespace RmmTraceroute.Core.Tests.Fakes
             _hangingTtls = new HashSet<int>(hangingTtls ?? new int[0]);
         }
 
+        /// <summary>
+        /// When true, a hanging probe honours the cancellation token by completing with a
+        /// <see cref="ProbeResult.CancelledErrorType"/> record — which is exactly what the real
+        /// <c>SystemPingProbe</c> does when the service cancels it at the deadline.
+        ///
+        /// This is the path scenario G does not reach: its probes hang forever and are still
+        /// incomplete when <c>Summarize</c> runs, so a service that decided "outstanding" by
+        /// re-reading task state afterwards would look correct. A probe that settles inside the
+        /// cleanup grace exposes the difference.
+        /// </summary>
+        public bool CompletesOnCancellation { get; set; }
+
         public Task<ProbeResult> SendAsync(
             IPAddress destination,
             int ttl,
@@ -58,6 +70,25 @@ namespace RmmTraceroute.Core.Tests.Fakes
                 {
                     _pending.Add(pending);
                     _tokens.Add(cancellationToken);
+                }
+
+                if (CompletesOnCancellation)
+                {
+                    int cancelledTtl = ttl;
+                    IPAddress cancelledDestination = destination;
+                    cancellationToken.Register(() => pending.TrySetResult(new ProbeResult
+                    {
+                        Ttl = cancelledTtl,
+                        Sequence = 0,
+                        Destination = cancelledDestination,
+                        Responder = null,
+                        Status = IPStatus.Unknown,
+                        RoundTripTimeMs = null,
+                        SentUtc = DateTime.UtcNow,
+                        CompletedUtc = DateTime.UtcNow,
+                        ErrorType = ProbeResult.CancelledErrorType,
+                        ErrorMessage = "The probe was cancelled before a reply arrived.",
+                    }));
                 }
 
                 return pending.Task;
