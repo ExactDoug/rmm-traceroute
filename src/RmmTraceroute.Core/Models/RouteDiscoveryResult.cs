@@ -1,0 +1,61 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Sockets;
+
+namespace RmmTraceroute.Core.Models
+{
+    /// <summary>
+    /// The result of one route-discovery run. Shape follows
+    /// doc/ref/development-handoff.md section 19.3, plus
+    /// <see cref="ResolvedCandidates"/>, which spec criterion 5 requires be recorded.
+    /// </summary>
+    public sealed class RouteDiscoveryResult
+    {
+        public RouteDiscoveryResult()
+        {
+            Hops = new List<HopDiscoveryResult>();
+            ResolvedCandidates = new List<IPAddress>();
+            Warnings = new List<string>();
+        }
+
+        /// <summary>The target exactly as the caller supplied it.</summary>
+        public string RequestedTarget { get; set; }
+
+        /// <summary>
+        /// The single address probed for the whole run. Resolution happens once and this value
+        /// never changes mid-run (spec criterion 5).
+        /// </summary>
+        public IPAddress DestinationAddress { get; set; }
+
+        /// <summary>Address family of <see cref="DestinationAddress"/>. IPv4 in Milestone 1.</summary>
+        public AddressFamily AddressFamily { get; set; }
+
+        /// <summary>Other addresses resolution returned but the run did not probe.</summary>
+        public List<IPAddress> ResolvedCandidates { get; set; }
+
+        /// <summary>True when any probe reached the destination.</summary>
+        public bool DestinationReached { get; set; }
+
+        /// <summary>
+        /// The <em>lowest</em> TTL at which the destination answered, or null if it never did.
+        /// Higher-TTL destination replies do not extend this (spec criterion 1).
+        /// </summary>
+        public int? DestinationTtl { get; set; }
+
+        /// <summary>The highest TTL dispatched in this run.</summary>
+        public int MaximumTtlTested { get; set; }
+
+        /// <summary>Wall-clock duration of the discovery sweep.</summary>
+        public TimeSpan Elapsed { get; set; }
+
+        /// <summary>Per-TTL observations, ordered by TTL.</summary>
+        public List<HopDiscoveryResult> Hops { get; set; }
+
+        /// <summary>
+        /// Run-level warnings — a global timeout, a clamped value. These describe the run, never
+        /// an accusation that a particular router is defective.
+        /// </summary>
+        public List<string> Warnings { get; set; }
+    }
+}
