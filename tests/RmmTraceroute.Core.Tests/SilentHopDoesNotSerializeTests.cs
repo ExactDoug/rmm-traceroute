@@ -51,7 +51,7 @@ namespace RmmTraceroute.Core.Tests
         [Fact]
         public async Task OneSilentHopDoesNotPushTheRunPastTheElapsedBound()
         {
-            RouteDiscoveryResult result = await RunDiscoveryAsync().ConfigureAwait(false);
+            RouteDiscoveryResult result = await RunDiscoveryAsync();
 
             Assert.True(
                 result.Elapsed < Bound,
@@ -70,7 +70,7 @@ namespace RmmTraceroute.Core.Tests
         [Fact]
         public async Task TheSilentHopIsStillRecordedAsAnExplicitTimeout()
         {
-            RouteDiscoveryResult result = await RunDiscoveryAsync().ConfigureAwait(false);
+            RouteDiscoveryResult result = await RunDiscoveryAsync();
 
             HopDiscoveryResult silent = result.Hops.SingleOrDefault(h => h.Ttl == SilentTtl);
             Assert.NotNull(silent);

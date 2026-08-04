@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Threading;
@@ -19,14 +20,18 @@ namespace RmmTraceroute.Core.Tests.Fakes
     /// </summary>
     public sealed class ScriptedIcmpProbe : IIcmpProbe
     {
-        private readonly Dictionary<int, ScriptedReply> _script;
+        private readonly Dictionary<int, ScriptedReply> _script = new Dictionary<int, ScriptedReply>();
+        private readonly Dictionary<int, int> _attempts = new Dictionary<int, int>();
+        private readonly object _gate = new object();
         private readonly ScriptedReply _default;
 
         public ScriptedIcmpProbe(ScriptedReply defaultReply)
         {
-            _script = new Dictionary<int, ScriptedReply>();
             _default = defaultReply;
         }
+
+        /// <summary>Total probes this fake was asked to send. Used to assert the probe budget.</summary>
+        public int SendCount { get; private set; }
 
         /// <summary>Scripts the reply for one TTL, overriding the default.</summary>
         public ScriptedIcmpProbe At(int ttl, ScriptedReply reply)
@@ -57,6 +62,15 @@ namespace RmmTraceroute.Core.Tests.Fakes
                 reply = _default;
             }
 
+            int attempt;
+            lock (_gate)
+            {
+                SendCount++;
+                int previous;
+                attempt = _attempts.TryGetValue(ttl, out previous) ? previous : 0;
+                _attempts[ttl] = attempt + 1;
+            }
+
             DateTime sentUtc = DateTime.UtcNow;
             int delayMs = reply.IsSilent ? timeoutMs : reply.LatencyMs(ttl);
 
@@ -65,9 +79,9 @@ namespace RmmTraceroute.Core.Tests.Fakes
             return new ProbeResult
             {
                 Ttl = ttl,
-                Sequence = 0,
+                Sequence = attempt,
                 Destination = destination,
-                Responder = reply.IsSilent ? null : reply.Responder(ttl),
+                Responder = reply.IsSilent ? null : reply.Responder(ttl, attempt),
                 Status = reply.IsSilent ? IPStatus.TimedOut : reply.Status,
                 RoundTripTimeMs = reply.IsSilent ? (long?)null : delayMs,
                 SentUtc = sentUtc,
@@ -79,10 +93,14 @@ namespace RmmTraceroute.Core.Tests.Fakes
     /// <summary>What a scripted probe answers at one TTL, and how long it takes to answer.</summary>
     public sealed class ScriptedReply
     {
-        private readonly Func<int, IPAddress> _responder;
+        private readonly Func<int, int, IPAddress> _responder;
         private readonly Func<int, int> _latency;
 
-        private ScriptedReply(IPStatus status, Func<int, IPAddress> responder, Func<int, int> latency, bool isSilent)
+        private ScriptedReply(
+            IPStatus status,
+            Func<int, int, IPAddress> responder,
+            Func<int, int> latency,
+            bool isSilent)
         {
             Status = status;
             _responder = responder;
@@ -95,9 +113,10 @@ namespace RmmTraceroute.Core.Tests.Fakes
         /// <summary>True when this TTL never answers and the probe must burn the full timeout.</summary>
         public bool IsSilent { get; private set; }
 
-        public IPAddress Responder(int ttl)
+        /// <summary>The address answering the given attempt at the given TTL.</summary>
+        public IPAddress Responder(int ttl, int attempt)
         {
-            return _responder == null ? null : _responder(ttl);
+            return _responder == null ? null : _responder(ttl, attempt);
         }
 
         public int LatencyMs(int ttl)
@@ -110,7 +129,20 @@ namespace RmmTraceroute.Core.Tests.Fakes
         {
             return new ScriptedReply(
                 IPStatus.TtlExpired,
-                ttl => IPAddress.Parse("10.0.0." + ttl.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                (ttl, attempt) => Router(ttl),
+                latencyMs,
+                false);
+        }
+
+        /// <summary>
+        /// A TTL whose successive probes answer from different addresses, as an ECMP-balanced hop
+        /// does (spec criterion 4).
+        /// </summary>
+        public static ScriptedReply TtlExpiredFrom(IPAddress[] responders, Func<int, int> latencyMs)
+        {
+            return new ScriptedReply(
+                IPStatus.TtlExpired,
+                (ttl, attempt) => responders[attempt % responders.Length],
                 latencyMs,
                 false);
         }
@@ -118,13 +150,19 @@ namespace RmmTraceroute.Core.Tests.Fakes
         /// <summary>The destination itself answering.</summary>
         public static ScriptedReply Success(IPAddress destination, Func<int, int> latencyMs)
         {
-            return new ScriptedReply(IPStatus.Success, ttl => destination, latencyMs, false);
+            return new ScriptedReply(IPStatus.Success, (ttl, attempt) => destination, latencyMs, false);
         }
 
         /// <summary>A hop that generates no ICMP error at all.</summary>
         public static ScriptedReply Silent()
         {
             return new ScriptedReply(IPStatus.TimedOut, null, ttl => 0, true);
+        }
+
+        /// <summary>The synthetic router address for a TTL: 10.0.0.&lt;ttl&gt;.</summary>
+        public static IPAddress Router(int ttl)
+        {
+            return IPAddress.Parse("10.0.0." + ttl.ToString(CultureInfo.InvariantCulture));
         }
     }
 }
