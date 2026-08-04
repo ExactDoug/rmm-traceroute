@@ -69,6 +69,27 @@ milliseconds, so a sub-millisecond remainder became a delay of zero and dispatch
 several probes back to back in the final fraction of a millisecond — a burst, which is the one
 thing the stagger exists to prevent (criterion 20).
 
+**8. Dispatch stopping at the deadline is a timeout in its own right, carried out of dispatch
+explicitly.** A third review round caught this as a regression introduced by item 7: dispatch now
+gives up at a sub-millisecond remainder, but the await still treated only a non-positive
+remainder as spent. If every probe that went out had already answered, the probes won the awaited
+race, `TimedOutGlobally` stayed false, and a run that stopped at TTL 10 of 30 reported no
+timeout, no warning, and a route that simply ends. `DispatchOutcome.StoppedAtDeadline` now says
+why dispatch ended, and the run is not "completed" when the answer is the deadline.
+
+**Rejected:** applying the same sub-millisecond floor inside `AwaitWithDeadlineAsync` (makes the
+two thresholds agree but reports a false timeout for a fully dispatched sweep that merely
+finished within a millisecond of its ceiling); treating an already-completed `all` task as
+decisive (cements exactly the silent truncation this fixes).
+
+**9. The service stamps TTL, sequence and destination onto completed probe records.**
+`IIcmpProbe.SendAsync` takes no sequence parameter, so `SystemPingProbe` can only ever report
+`Sequence = 0` — it genuinely does not know which sample of the TTL it is. With
+`--probes-per-hop` above 1 every record at a hop serialized as `sequence: 0` and a consumer could
+not tell the samples apart (criterion 9). The fakes hid it by numbering attempts internally,
+which is the one thing the real probe cannot do. Where a probe sat in the sweep is the service's
+fact, and it already carried those values for the failure paths.
+
 **Open, needs a human:** JSON property order is currently whatever `Dictionary<string, object>`
 yields. It is stable in practice and object member order is semantically irrelevant per
 RFC 8259, but no criterion requires byte-stability and nothing enforces it. If a consumer ever

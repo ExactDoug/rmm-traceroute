@@ -301,9 +301,11 @@ namespace RmmTraceroute.Core.Tests
         [Fact]
         public async Task ATimeoutWithNothingOutstandingSaysSoRatherThanReportingZeroOfN()
         {
-            // Replies are synchronous, so nothing is ever in flight; the 1s ceiling is consumed
-            // entirely by the 100 ms stagger.
-            var probe = new ScriptedIcmpProbe(ScriptedReply.TtlExpired(ttl => 1));
+            // Replies are already complete when the probe returns, so nothing can be in flight
+            // whatever the runner is doing; the 1s ceiling is consumed entirely by the 100 ms
+            // stagger. A probe with real flight time would make "nothing outstanding" a coin toss
+            // under load, and this test is about the case where that count is certainly zero.
+            var probe = new InstantIcmpProbe();
             var options = new RouteDiscoveryOptions
             {
                 MaxHops = 30,
@@ -316,17 +318,27 @@ namespace RmmTraceroute.Core.Tests
             RouteDiscoveryResult result = await new RouteDiscoveryService(probe)
                 .DiscoverAsync("slow.invalid", Destination, options, CancellationToken.None);
 
+            // Codex finding on PR #3, round 3: dispatch stopping at the deadline is a timeout in
+            // its own right. Whether the probes that did go out came back is a separate question,
+            // and when they all have, the sweep otherwise looks complete — a run that stopped at
+            // TTL 10 of 30 would report no timeout, no warning, and a route that simply ends.
+            // That is the silent truncation the per-probe records exist to prevent, one level up.
             Assert.True(result.TimedOutGlobally, "The 1s deadline should have won.");
+            Assert.True(
+                result.MaximumTtlTested < options.MaxHops,
+                "Dispatch should have stopped short of --max-hops.");
 
             // Every probe that was dispatched answered, so none is recorded as cut short.
             Assert.DoesNotContain(
                 result.Hops.SelectMany(h => h.Probes),
                 p => p.ErrorType == ProbeResult.GlobalTimeoutErrorType);
 
-            // The warning must therefore not claim any probe failed to complete.
+            // The warning must therefore not claim any probe failed to complete. Asserted on the
+            // phrase rather than on "0 of", which a legitimate "10 of 10" also contains.
             string warning = Assert.Single(result.Warnings);
-            Assert.DoesNotContain("0 of", warning, StringComparison.Ordinal);
+            Assert.DoesNotContain("probes did not complete", warning, StringComparison.Ordinal);
             Assert.Contains("timeout", warning, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("never tested", warning, StringComparison.Ordinal);
         }
 
         /// <summary>

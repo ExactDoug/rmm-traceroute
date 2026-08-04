@@ -76,7 +76,7 @@ CI runs, in order: `dotnet restore`, `dotnet format --verify-no-changes`,
 
 ## State
 - **Phase 2 complete**: JSON output (`--json`, `--output`), global timeout, Ctrl+C, structured
-  probe-failure records, atomic file writes. 95 tests. **Phase 3 next**: destination statistics.
+  probe-failure records, atomic file writes. 96 tests. **Phase 3 next**: destination statistics.
 - `analyze` still exits 10 with a pointer to Phase 4. Unimplemented options are rejected on
   purpose — an accepted flag that does nothing lets a component exit 0 having measured something
   else.

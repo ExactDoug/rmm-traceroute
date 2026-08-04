@@ -93,12 +93,20 @@ namespace RmmTraceroute.Core.Discovery
             // and the process then exits with a code outside the ratified bands.
             using (var runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
-                dispatched = await DispatchAsync(
+                DispatchOutcome dispatch = await DispatchAsync(
                     destination, options, payload, stopwatch, budget, runCancellation.Token)
                     .ConfigureAwait(false);
+                dispatched = dispatch.Probes;
 
-                completed = await AwaitWithDeadlineAsync(dispatched, stopwatch, budget, runCancellation)
-                    .ConfigureAwait(false);
+                bool awaited = await AwaitWithDeadlineAsync(
+                    dispatched, stopwatch, budget, runCancellation).ConfigureAwait(false);
+
+                // Dispatch stopping at the deadline is a timeout in its own right, whether or not
+                // the probes that did go out came back. When they all have, the sweep otherwise
+                // looks complete: a run that stopped at TTL 10 of 30 would report no timeout, no
+                // warning, and a route that simply ends — the silent truncation the per-probe
+                // GlobalTimeout records exist to prevent, one level up.
+                completed = awaited && !dispatch.StoppedAtDeadline;
             }
 
             stopwatch.Stop();
@@ -170,7 +178,7 @@ namespace RmmTraceroute.Core.Discovery
         /// awaiting any reply. The stagger reduces burstiness and the chance of tripping ICMP
         /// policing (handoff section 20.3); it does not make the sweep sequential.
         /// </summary>
-        private async Task<List<DispatchedProbe>> DispatchAsync(
+        private async Task<DispatchOutcome> DispatchAsync(
             IPAddress destination,
             RouteDiscoveryOptions options,
             byte[] payload,
@@ -190,10 +198,17 @@ namespace RmmTraceroute.Core.Discovery
                 {
                     // Sending a probe whose reply can no longer be awaited is pure noise on the
                     // client link, so dispatch stops at the deadline as well as on cancellation.
-                    if (cancellationToken.IsCancellationRequested
-                        || (budget.HasValue && stopwatch.Elapsed >= budget.Value))
+                    // The two are reported apart: a cancelled run says so on its own, while a
+                    // deadline that truncates dispatch is the only evidence that the TTLs above
+                    // this one were never tested.
+                    if (cancellationToken.IsCancellationRequested)
                     {
-                        return dispatched;
+                        return DispatchOutcome.Stopped(dispatched, false);
+                    }
+
+                    if (budget.HasValue && stopwatch.Elapsed >= budget.Value)
+                    {
+                        return DispatchOutcome.Stopped(dispatched, true);
                     }
 
                     // The TTL and sequence are recorded alongside the task rather than read back
@@ -228,7 +243,7 @@ namespace RmmTraceroute.Core.Discovery
                             // stagger exists to prevent (spec criterion 20).
                             if (remaining < OneMillisecond)
                             {
-                                return dispatched;
+                                return DispatchOutcome.Stopped(dispatched, true);
                             }
 
                             if (remaining < delay)
@@ -246,13 +261,13 @@ namespace RmmTraceroute.Core.Discovery
                         {
                             // Stop dispatching, but still await what is already in flight below so
                             // no probe task is left unobserved.
-                            return dispatched;
+                            return DispatchOutcome.Stopped(dispatched, false);
                         }
                     }
                 }
             }
 
-            return dispatched;
+            return DispatchOutcome.Complete(dispatched);
         }
 
         /// <summary>
@@ -453,6 +468,38 @@ namespace RmmTraceroute.Core.Discovery
         }
 
         /// <summary>
+        /// What dispatch produced, and why it stopped.
+        ///
+        /// The reason matters because a sweep truncated by the deadline can otherwise look like a
+        /// complete one: if every probe that went out has already answered, the awaited race is
+        /// won by the probes and nothing else records that the remaining TTLs were never tested.
+        /// Cancellation is reported separately because a cancelled run already says so.
+        /// </summary>
+        private sealed class DispatchOutcome
+        {
+            private DispatchOutcome(List<DispatchedProbe> probes, bool stoppedAtDeadline)
+            {
+                Probes = probes;
+                StoppedAtDeadline = stoppedAtDeadline;
+            }
+
+            public List<DispatchedProbe> Probes { get; private set; }
+
+            /// <summary>True when the global deadline, not the TTL range, ended dispatch.</summary>
+            public bool StoppedAtDeadline { get; private set; }
+
+            public static DispatchOutcome Complete(List<DispatchedProbe> probes)
+            {
+                return new DispatchOutcome(probes, false);
+            }
+
+            public static DispatchOutcome Stopped(List<DispatchedProbe> probes, bool atDeadline)
+            {
+                return new DispatchOutcome(probes, atDeadline);
+            }
+        }
+
+        /// <summary>
         /// One in-flight probe, paired with the TTL and sequence it was sent for.
         ///
         /// <see cref="ToResult"/> is what makes criteria 6 and 8 hold at the service level rather
@@ -496,7 +543,17 @@ namespace RmmTraceroute.Core.Discovery
                 // (doc/decisions.md 2026-08-04 item 1).
                 if (Task.Status == TaskStatus.RanToCompletion && !OutstandingAtDeadline)
                 {
-                    return Task.Result;
+                    // The probe reports what it measured; the service owns where that measurement
+                    // sat in the sweep. IIcmpProbe.SendAsync takes no sequence parameter, so the
+                    // real probe can only ever say 0 — with --probes-per-hop above 1 that made
+                    // every sample at a hop indistinguishable in the JSON (spec criterion 9).
+                    // These three fields are already carried alongside the task for the failure
+                    // paths; the success path has to agree with them.
+                    ProbeResult measured = Task.Result;
+                    measured.Ttl = Ttl;
+                    measured.Sequence = Sequence;
+                    measured.Destination = Destination;
+                    return measured;
                 }
 
                 var result = new ProbeResult
