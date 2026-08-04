@@ -5,6 +5,40 @@ a later session does not re-litigate them.
 
 ---
 
+## 2026-08-03 — Phase 1 implementation choices
+
+Four decisions the implementation forced. None changes a ratified criterion.
+
+**1. The rate ceiling raises the minimum dispatch spacing to 40 ms, above the handoff's
+suggested floor of 25 ms.** Criterion 20 caps sustained pace at 25 probes/sec, and probes are
+dispatched one per interval, so 25 ms spacing sustains 40/sec and is refused. The handoff §20.3
+recommends a configurable range of 25–100 ms; the usable range is now 40–100 ms. The ratified
+ceiling governs, and the default of 50 ms was already compliant, so nothing in normal use
+changes. Recorded because the handoff still says 25 ms and a later session will otherwise read
+that as a contradiction.
+
+**2. Hop round-trip time for a Time Exceeded reply is measured locally.** Windows reports
+`PingReply.RoundtripTime` as 0 for a TTL-expired reply, so trusting it would print every
+intermediate hop at 0 ms. `SystemPingProbe` substitutes its own stopwatch measurement when the
+API reports 0 for a non-Success status. That is a locally observed value rather than a
+fabricated one, and hop latency is read by technicians. Successful destination replies still use
+the API's value.
+
+**Rejected:** reporting 0 (a fabricated measurement); reporting null (discards a real
+observation and would print every hop as `*`, which criterion 2 makes actively misleading).
+
+**3. Options this milestone does not implement are rejected, not accepted and ignored.**
+`--json` exits 10 with a pointer to Phase 2, rather than being silently accepted. An accepted
+flag that does nothing is worse than a refused one: an RMM component would exit 0 having
+measured something other than what was asked for. Same rule for the `analyze` command.
+
+**4. `RouteDiscoveryOptions.ProbesPerTtl` exists in Milestone 1, defaulting to 1.** Criterion 4
+(multiple responders at one TTL) cannot be exercised through the real sweep with one probe per
+TTL, and testing it through a private aggregation method would test the test rather than the
+product. It is also the `samples_per_hop` term criterion 20's budget formula already names.
+
+---
+
 ## 2026-07-29 — Hard probe budget: 1,000 total, 25/sec, no override
 
 **Decision:** Pre-flight validation refuses any configuration whose computed total exceeds
