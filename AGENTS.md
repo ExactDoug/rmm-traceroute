@@ -56,11 +56,31 @@ CI runs, in order: `dotnet restore`, `dotnet format --verify-no-changes`,
   suggested floor of 25. The 50 ms default is compliant; `--spacing-ms 25` exits 10.
 - `dotnet format` rewrites `.ConfigureAwait(false)` out of xUnit test methods (xUnit1030). Omit it
   in tests; keep it in library code.
+- A `Ping` left mid-send at process exit makes the runtime fail during shutdown, and the process
+  returns a code **outside both ratified bands** (observed: exit 5 from a run whose own JSON said
+  0). Anything that abandons a probe must cancel it and allow a brief settle, not just drop the
+  task. Unit tests cannot see this — it only shows up running the exe.
+- The global timeout is measured from the start of the run, not from the end of dispatch. At the
+  default 50 ms spacing a 30-hop sweep spends 1.5s dispatching, so the two differ by more than
+  the timeout itself. The stagger *between* sends is bounded by the deadline too — checking the
+  budget before each send is not enough, because the wait after it runs to completion regardless.
+- Cancelling the probes at the deadline destroys the evidence of which ones were outstanding: a
+  real probe honours the token by **completing** with a cancelled record, so a moment later every
+  task has run to completion. Snapshot `OutstandingAtDeadline` *before* `Cancel()`. Reading task
+  state afterwards reports "0 of N probes did not complete" from the run that just timed out.
+- A cancelled probe records `ProbeResult.CancelledErrorType`, never an exception type name.
+  `TraceCommand.LocalIcmpUnavailable` filters on that constant to tell "cut short" from "this
+  host cannot ping"; a bare string slips through and reads as a broken ICMP stack.
+- Diagnose a broken local ICMP stack (14) **before** a global timeout (13). Both are true at once
+  when ICMP is blocked by policy: every probe fails instantly, so dispatch alone burns the clock.
+  13's message tells a technician to raise the timeout when nothing was ever going to answer.
+- Write the `--output` file **before** stdout. The document carries `exitCode`, and a failed file
+  write changes it — emit stdout first and the document claims 0 from a process that exits 19.
 
 ## State
-- **Phase 1 complete** (PR #2): `trace` does IPv4 discovery, text output, banded exit codes,
-  probe-budget pre-flight. **Phase 2 next**: JSON, global timeout, Ctrl+C, atomic file output.
-- `--json` and `analyze` currently exit 10 with a pointer to their phase. They are rejected on
+- **Phase 2 complete**: JSON output (`--json`, `--output`), global timeout, Ctrl+C, structured
+  probe-failure records, atomic file writes. 97 tests. **Phase 3 next**: destination statistics.
+- `analyze` still exits 10 with a pointer to Phase 4. Unimplemented options are rejected on
   purpose — an accepted flag that does nothing lets a component exit 0 having measured something
   else.
 

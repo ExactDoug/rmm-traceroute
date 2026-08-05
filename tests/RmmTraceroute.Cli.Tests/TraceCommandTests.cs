@@ -43,6 +43,67 @@ namespace RmmTraceroute.Cli.Tests
             return await command.RunAsync(arguments, output, new StringWriter(), CancellationToken.None);
         }
 
+        /// <summary>
+        /// Codex finding on PR #3, round 4: a broken local ICMP stack is diagnosed as such even
+        /// when a global timeout also fired.
+        ///
+        /// Both conditions are real at once on the host this tool is built for: ICMP blocked by
+        /// policy makes every probe fail instantly, and instant failures mean dispatch is the only
+        /// thing consuming the clock, so a short <c>--global-timeout-seconds</c> truncates the
+        /// sweep as well. The timeout branch ran first and returned 13, whose message tells a
+        /// technician the run needed longer — when nothing was ever going to answer and the
+        /// actionable diagnostic, 14, names the firewall and the account privileges.
+        ///
+        /// Both codes are inside the could-not-run band, so this is a misdiagnosis rather than a
+        /// contract breach. It is still the difference between a technician raising a timeout and
+        /// a technician checking the thing that is actually wrong.
+        /// </summary>
+        [Fact]
+        public async Task ABlockedIcmpStackIsReportedAsSuchEvenWhenTheGlobalTimeoutAlsoFired()
+        {
+            // Every probe fails locally and immediately, so no TTL ever produces an observation
+            // and the 1s ceiling is spent entirely on the 100 ms dispatch stagger.
+            TraceArguments arguments = Arguments(30, 100, 1);
+            arguments.Options.GlobalTimeoutSeconds = 1;
+
+            var command = new TraceCommand(
+                new LocallyBrokenProbe(), new StubResolver("203.0.113.5"));
+            var error = new StringWriter();
+
+            int exitCode = await command.RunAsync(
+                arguments, new StringWriter(), error, CancellationToken.None);
+
+            Assert.Equal(ExitCodes.LocalIcmpFailure, exitCode);
+            Assert.Contains("Local ICMP could not be executed", error.ToString());
+        }
+
+        /// <summary>
+        /// A host whose ICMP stack refuses every send — blocked by host firewall, or an account
+        /// without the privilege. The real probe turns this into a structured failure record
+        /// rather than an exception (spec criterion 6), which is what it looks like here.
+        /// </summary>
+        private sealed class LocallyBrokenProbe : Core.Probing.IIcmpProbe
+        {
+            public Task<Core.Models.ProbeResult> SendAsync(
+                System.Net.IPAddress destination,
+                int ttl,
+                int timeoutMs,
+                byte[] payload,
+                CancellationToken cancellationToken)
+            {
+                return Task.FromResult(new Core.Models.ProbeResult
+                {
+                    Ttl = ttl,
+                    Destination = destination,
+                    Responder = null,
+                    Status = System.Net.NetworkInformation.IPStatus.Unknown,
+                    ErrorType = "SocketException",
+                    ErrorMessage = "An attempt was made to access a socket in a way forbidden by "
+                        + "its access permissions",
+                });
+            }
+        }
+
         /// <summary>Criterion 12: reached is 0.</summary>
         [Fact]
         public async Task AReachedDestinationExitsZero()

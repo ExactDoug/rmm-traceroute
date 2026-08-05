@@ -15,6 +15,19 @@ namespace RmmTraceroute.Cli
 
         /// <summary>Discovery tunables, already range-checked.</summary>
         public RouteDiscoveryOptions Options { get; set; }
+
+        /// <summary>
+        /// True when stdout carries the JSON document and nothing else. Diagnostics move to
+        /// stderr; no text report and no markers are printed (spec criteria 11 and 13).
+        /// </summary>
+        public bool Json { get; set; }
+
+        /// <summary>
+        /// Where to also write the JSON document, or null. Written atomically — temp file then
+        /// rename — because an RMM agent may terminate the process mid-write and a half-written
+        /// document at the expected path is worse than no document (spec criterion 14).
+        /// </summary>
+        public string OutputPath { get; set; }
     }
 
     /// <summary>

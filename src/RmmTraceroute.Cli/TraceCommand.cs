@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using RmmTraceroute.Core.Discovery;
 using RmmTraceroute.Core.Models;
 using RmmTraceroute.Core.Probing;
+using RmmTraceroute.Core.Reporting;
 
 namespace RmmTraceroute.Cli
 {
@@ -77,6 +78,14 @@ namespace RmmTraceroute.Cli
 
             result.ResolvedCandidates.AddRange(resolution.Candidates);
 
+            // Checked before the timeout branch, because both conditions are real at once on the
+            // host this tool is built for: ICMP blocked by policy makes every probe fail
+            // instantly, and instant failures mean dispatch is the only thing consuming the clock,
+            // so a short --global-timeout-seconds truncates the sweep too. Reporting the timeout
+            // first tells a technician the run needed longer, when nothing was ever going to
+            // answer. This check only fires when a probe actually reached the local ICMP stack and
+            // every such probe failed there, so a run the deadline genuinely cut short — which has
+            // no such probes to judge — still falls through to the timeout below.
             if (LocalIcmpUnavailable(result))
             {
                 error.WriteLine(
@@ -85,11 +94,101 @@ namespace RmmTraceroute.Cli
                 return ExitCodes.LocalIcmpFailure;
             }
 
-            TextReportWriter.Write(output, result, budget);
+            if ((result.TimedOutGlobally || result.Cancelled) && !HasUsableHopData(result))
+            {
+                // A run cut short having measured nothing is an execution failure; one that
+                // measured something is exit 1, because partial results are a result
+                // (spec criterion 12). Cancellation shares code 13 rather than inventing one:
+                // the two bands are ratified, 2-9 is deliberately empty, and the condition
+                // 13 names — cut short with no usable partial result — is exactly this.
+                error.WriteLine(result.Cancelled
+                    ? "The run was cancelled before any hop produced a usable observation."
+                    : "The global timeout elapsed before any hop produced a usable observation.");
+                return ExitCodes.GlobalTimeout;
+            }
 
-            return result.DestinationReached
+            int exitCode = result.DestinationReached
                 ? ExitCodes.DestinationReached
                 : ExitCodes.DestinationNotReached;
+
+            // The file is written before stdout, because writing it can change the exit code and
+            // the document carries that code. Emitting stdout first produced a document claiming
+            // exitCode 0 from a process that went on to exit 19 — and stdout is the intended way
+            // to read this tool, so a consumer parsing it would conclude the run had succeeded.
+            // The field is worth nothing if it can disagree with the status it names.
+            if (arguments.OutputPath != null)
+            {
+                string fileJson = JsonReportWriter.Serialize(result, budget, ToolVersion, exitCode);
+                if (!TryWriteOutputFile(arguments.OutputPath, fileJson, error))
+                {
+                    // The diagnostic ran, but the caller asked for a file and did not get one.
+                    // Silently exiting 0 would let a component believe a document exists at that
+                    // path. No file survives this branch, so the code it would have carried
+                    // cannot be read anywhere.
+                    exitCode = ExitCodes.InternalError;
+                }
+            }
+
+            if (arguments.Json)
+            {
+                // Criterion 11: stdout is the document and nothing else. Every diagnostic in this
+                // method already writes to stderr, and the warnings are repeated there so a
+                // technician watching the console still sees them.
+                output.WriteLine(JsonReportWriter.Serialize(result, budget, ToolVersion, exitCode));
+
+                foreach (string warning in result.Warnings)
+                {
+                    error.WriteLine(warning);
+                }
+            }
+            else
+            {
+                TextReportWriter.Write(output, result, budget);
+            }
+
+            return exitCode;
+        }
+
+        /// <summary>
+        /// The assembly version, reported as <c>toolVersion</c> so a consumer can tell which build
+        /// produced a document.
+        /// </summary>
+        private static string ToolVersion
+        {
+            get
+            {
+                Version version = typeof(TraceCommand).Assembly.GetName().Version;
+                return version == null ? "0.0.0" : version.ToString();
+            }
+        }
+
+        private static bool TryWriteOutputFile(string path, string json, TextWriter error)
+        {
+            try
+            {
+                AtomicFileWriter.Write(path, json);
+                return true;
+            }
+            catch (IOException ex)
+            {
+                error.WriteLine("Could not write --output file '" + path + "': " + ex.Message);
+                return false;
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                error.WriteLine("Could not write --output file '" + path + "': " + ex.Message);
+                return false;
+            }
+            catch (ArgumentException ex)
+            {
+                error.WriteLine("Could not write --output file '" + path + "': " + ex.Message);
+                return false;
+            }
+            catch (NotSupportedException ex)
+            {
+                error.WriteLine("Could not write --output file '" + path + "': " + ex.Message);
+                return false;
+            }
         }
 
         /// <summary>
@@ -99,8 +198,26 @@ namespace RmmTraceroute.Cli
         /// </summary>
         private static bool LocalIcmpUnavailable(RouteDiscoveryResult result)
         {
-            ProbeResult[] probes = result.Hops.SelectMany(h => h.Probes).ToArray();
+            // A probe cut short by the global deadline never reached the local ICMP stack, so it
+            // is no evidence either way about whether that stack works.
+            ProbeResult[] probes = result.Hops
+                .SelectMany(h => h.Probes)
+                .Where(p => p.ErrorType != ProbeResult.GlobalTimeoutErrorType
+                    && p.ErrorType != ProbeResult.CancelledErrorType)
+                .ToArray();
+
             return probes.Length > 0 && probes.All(p => p.ErrorType != null);
+        }
+
+        /// <summary>
+        /// True when at least one probe produced a real ICMP outcome — a reply, or a timeout that
+        /// the probe itself observed. Probes cut short by the global deadline measured nothing.
+        /// </summary>
+        private static bool HasUsableHopData(RouteDiscoveryResult result)
+        {
+            return result.Hops
+                .SelectMany(h => h.Probes)
+                .Any(p => p.ErrorType == null);
         }
     }
 

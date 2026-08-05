@@ -5,8 +5,8 @@ using System.Threading;
 namespace RmmTraceroute.Cli
 {
     /// <summary>
-    /// Entry point. Milestone 1 implements <c>trace</c>: IPv4 route discovery with text output
-    /// and the banded exit codes. JSON output is Phase 2.
+    /// Entry point. <c>trace</c> performs IPv4 route discovery with text or JSON output and the
+    /// banded exit codes.
     ///
     /// Nothing here ever reads standard input, under any argument combination
     /// (spec criterion 17). An RMM component runs unattended as LocalSystem with no interactive
@@ -16,7 +16,28 @@ namespace RmmTraceroute.Cli
     {
         public static int Main(string[] args)
         {
-            return Run(args, Console.Out, Console.Error);
+            using (var cancellation = new CancellationTokenSource())
+            {
+                ConsoleCancelEventHandler onCancel = (sender, e) =>
+                {
+                    // Cancel the run rather than letting the runtime kill the process, so the
+                    // partial results already measured can still be reported and any --output
+                    // file is either complete or absent (handoff section 32.3, spec criterion 14).
+                    // A second Ctrl+C is left to the runtime as the way out if cleanup stalls.
+                    e.Cancel = !cancellation.IsCancellationRequested;
+                    cancellation.Cancel();
+                };
+
+                Console.CancelKeyPress += onCancel;
+                try
+                {
+                    return Run(args, Console.Out, Console.Error, cancellation.Token);
+                }
+                finally
+                {
+                    Console.CancelKeyPress -= onCancel;
+                }
+            }
         }
 
         /// <summary>
@@ -24,6 +45,14 @@ namespace RmmTraceroute.Cli
         /// injected.
         /// </summary>
         public static int Run(string[] args, TextWriter output, TextWriter error)
+        {
+            return Run(args, output, error, CancellationToken.None);
+        }
+
+        /// <summary>
+        /// As above, with the cancellation token <see cref="Main"/> wires to Ctrl+C.
+        /// </summary>
+        public static int Run(string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken)
         {
             ParseResult parsed = ArgumentParser.Parse(args);
 
@@ -51,7 +80,7 @@ namespace RmmTraceroute.Cli
             try
             {
                 return TraceCommand.CreateDefault()
-                    .RunAsync(parsed.Arguments, output, error, CancellationToken.None)
+                    .RunAsync(parsed.Arguments, output, error, cancellationToken)
                     .GetAwaiter()
                     .GetResult();
             }
@@ -101,6 +130,8 @@ namespace RmmTraceroute.Cli
             writer.WriteLine("  --payload-bytes <n>           Echo payload size          (default 32)");
             writer.WriteLine("  --global-timeout-seconds <n>  Overall ceiling, 0 = none  (default 0)");
             writer.WriteLine("  --ipv4                        IPv4 only (the only mode in this release)");
+            writer.WriteLine("  --json                        Emit the JSON document on stdout only");
+            writer.WriteLine("  --output <path>               Also write the JSON document to a file");
             writer.WriteLine();
             writer.WriteLine("Exit codes:");
             writer.WriteLine("  0   ran; destination reached");

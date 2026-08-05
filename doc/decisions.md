@@ -5,6 +5,153 @@ a later session does not re-litigate them.
 
 ---
 
+## 2026-08-04 — Phase 2 review round (PR #3)
+
+Four defects a cross-model review of the Phase 2 diff surfaced. None changes a ratified
+criterion; each is a case where the code did not yet mean what the criterion says.
+
+**1. Whether a probe was outstanding is recorded when the deadline fires, not read back
+afterwards.** The deadline cancels the run's probes and waits 250 ms for them, and a real probe
+honours that by *completing* with a cancelled record — so a moment later every task has run to
+completion and nothing looks outstanding. The run reported "0 of 6 probes did not complete"
+while also reporting that it timed out, and the per-probe records named the service's own
+teardown instead of the deadline. `DispatchedProbe.OutstandingAtDeadline` is now snapshotted
+before `Cancel()` and wins over whatever the task reports later, which is what item 1 below
+already said should happen.
+
+**Rejected:** widening the cleanup grace so probes finish "properly" (the deadline exists to
+bound the run); treating a cancelled record as equivalent to a `GlobalTimeout` one downstream
+(the difference is exactly what a reader needs — one is the caller stopping, the other is the
+ceiling).
+
+**2. The dispatch stagger is bounded by what remains of the deadline.** Dispatch checked the
+budget before each send, but the wait *between* sends ran to completion regardless, so a run
+could sit inside one `Task.Delay(--spacing-ms)` long after its ceiling had passed. At the 50 ms
+default the overrun is invisible; `--spacing-ms` is a caller option, and a ceiling an unrelated
+option can exceed is not a ceiling. Item 4 below is only half true until this holds.
+
+**3. `SystemPingProbe` records a cancelled probe as `ProbeResult.CancelledErrorType`, not as the
+literal `"OperationCanceledException"`.** The two producers of a cancelled record disagreed, and
+`TraceCommand.LocalIcmpUnavailable` filters on the constant to tell "cut short" from "this host
+cannot ping" — so the probe's own string slipped through a filter written to catch it. Latent
+rather than observed: the `HasUsableHopData` gate happens to return 13 first in every path that
+reaches it today. It is one refactor away from telling a technician their firewall is broken
+because they pressed Ctrl+C.
+
+**4. The `--output` file is written before stdout, because writing it can change the exit code.**
+The document carries `exitCode`, and it was serialized and emitted to stdout before the file
+write was attempted — so an unwritable path produced a document claiming `exitCode` 0 from a
+process that exited 19. stdout is the intended way to read this tool (criterion 11); a consumer
+parsing it would have concluded the run succeeded. The field is worth nothing if it can disagree
+with the status it names.
+
+**5. `maximumTtlTested` reports what was dispatched, not what was configured.** A run cut short
+after four sends still claimed thirty. That makes a TTL that was probed indistinguishable from
+one that never was — the distinction item 1 below exists to preserve, one level up.
+
+**6. A probe that settles after the deadline fired keeps its measurement; the warning is what
+gets fixed.** A second review round pointed out that probes can complete between the deadline
+firing and the awaiting method resuming, so they are not marked outstanding. That is correct
+behaviour and deliberately left alone — the reply genuinely arrived, and discarding real data to
+make a count tidier is the worse error. What was wrong is that the run could then emit "0 of 10
+probes did not complete and the results are partial", which contradicts itself. The zero case is
+not merely a race, either: a ceiling spent staggering dispatch expires with every probe sent
+already answered, deterministically. The warning now names the real condition — the sweep stopped
+before the remaining TTLs were probed at all.
+
+**Rejected:** snapshotting inside a synchronous continuation on the deadline task so the instant
+is exact (adds a concurrent writer to `OutstandingAtDeadline` racing the `all`-wins path, to
+relabel measurements that are genuinely valid); relabelling late arrivals as `GlobalTimeout`
+(throws away a real reply).
+
+**7. A remaining budget under one millisecond counts as spent.** `Task.Delay` resolves to whole
+milliseconds, so a sub-millisecond remainder became a delay of zero and dispatch could fire
+several probes back to back in the final fraction of a millisecond — a burst, which is the one
+thing the stagger exists to prevent (criterion 20).
+
+**8. Dispatch stopping at the deadline is a timeout in its own right, carried out of dispatch
+explicitly.** A third review round caught this as a regression introduced by item 7: dispatch now
+gives up at a sub-millisecond remainder, but the await still treated only a non-positive
+remainder as spent. If every probe that went out had already answered, the probes won the awaited
+race, `TimedOutGlobally` stayed false, and a run that stopped at TTL 10 of 30 reported no
+timeout, no warning, and a route that simply ends. `DispatchOutcome.StoppedAtDeadline` now says
+why dispatch ended, and the run is not "completed" when the answer is the deadline.
+
+**Rejected:** applying the same sub-millisecond floor inside `AwaitWithDeadlineAsync` (makes the
+two thresholds agree but reports a false timeout for a fully dispatched sweep that merely
+finished within a millisecond of its ceiling); treating an already-completed `all` task as
+decisive (cements exactly the silent truncation this fixes).
+
+**9. The service stamps TTL, sequence and destination onto completed probe records.**
+`IIcmpProbe.SendAsync` takes no sequence parameter, so `SystemPingProbe` can only ever report
+`Sequence = 0` — it genuinely does not know which sample of the TTL it is. With
+`--probes-per-hop` above 1 every record at a hop serialized as `sequence: 0` and a consumer could
+not tell the samples apart (criterion 9). The fakes hid it by numbering attempts internally,
+which is the one thing the real probe cannot do. Where a probe sat in the sweep is the service's
+fact, and it already carried those values for the failure paths.
+
+**10. A broken local ICMP stack is diagnosed before a global timeout is.** Both conditions are
+real at once on the host this tool is built for: ICMP blocked by policy makes every probe fail
+instantly, and instant failures mean dispatch is the only thing consuming the clock, so a short
+`--global-timeout-seconds` truncates the sweep too. The timeout branch ran first and returned 13,
+whose message tells a technician the run needed longer — when nothing was ever going to answer
+and 14 names the firewall and the account privileges. Both codes sit in the could-not-run band,
+so this was a misdiagnosis rather than a contract breach; it is still the difference between
+raising a timeout and checking the thing that is actually wrong. The reorder is safe because
+`LocalIcmpUnavailable` only fires when a probe actually reached the local ICMP stack and every
+such probe failed there — a run the deadline genuinely cut short has no such probes to judge and
+still falls through to 13.
+
+**Open, needs a human:** JSON property order is currently whatever `Dictionary<string, object>`
+yields. It is stable in practice and object member order is semantically irrelevant per
+RFC 8259, but no criterion requires byte-stability and nothing enforces it. If a consumer ever
+diffs documents byte-wise, that has to become an explicit contract first.
+
+---
+
+## 2026-08-04 — Phase 2 implementation choices
+
+Five decisions the implementation forced. None changes a ratified criterion.
+
+**1. A probe that fails, or that never settles, still produces a record at its own TTL.**
+Dispatch now carries the TTL and sequence alongside each task, so a faulted probe becomes a
+structured failure record (criterion 6) and one still in flight at the deadline becomes a
+`GlobalTimeout` record (handoff §32.2). Previously such tasks were dropped, which silently
+shortened the route and made a TTL that was probed indistinguishable from one that never was.
+
+**Rejected:** dropping incomplete probes (loses the distinction above); synthesizing a
+`TimedOut` status for them (a timeout is an observation about a hop, and these are not — nothing
+was measured).
+
+**2. Cancellation shares exit code 13 rather than getting its own.** Handoff §32.3 suggests
+"the global-timeout or a separate code". A new code would have to land in the 10+ band, and
+`ExitCodes.cs` is a full-rigor path; more to the point, 13's stated condition — cut short with no
+usable partial result — describes cancellation exactly. A cancelled run that did measure
+something exits 1, like any other partial result.
+
+**3. `--output` writes the JSON document whether or not `--json` was given.** The text report is
+for the console and the file is for whatever reads it afterwards; requiring both flags would be a
+trap with no upside. A path that cannot be written exits 19 rather than succeeding silently — a
+component told to read the file would otherwise find nothing there and no reason why.
+
+**4. The global timeout is measured from the start of the run.** Measuring from the end of
+dispatch made the ceiling mean "the timeout plus however long dispatch took", which at default
+spacing is an extra 1.5s on a 30-hop sweep. Dispatch also stops at the deadline: a probe whose
+reply can no longer be awaited is noise on the client link.
+
+**5. A run that hits its deadline cancels its probes and waits a bounded 250 ms for them.**
+net48 cannot cancel `SendPingAsync`, so the token is the only channel for telling an abandoned
+send to tear itself down. Without it a `Ping` survives to process exit, the runtime fails during
+shutdown, and the process returns a code outside both ratified bands — observed as exit 5 from a
+run that had measured 16 hops and reported exit 0 in its own JSON. The wait is bounded because
+the point of a deadline is that the run ends; cleanup must not become a second open-ended wait.
+
+**Rejected:** waiting for the probes unconditionally (reintroduces the hang the deadline exists
+to prevent); relying on finalizers (handoff §32.4 is explicit that an RMM agent may kill the
+process first).
+
+---
+
 ## 2026-08-03 — Phase 1 implementation choices
 
 Four decisions the implementation forced. None changes a ratified criterion.
