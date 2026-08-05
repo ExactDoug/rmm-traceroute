@@ -71,12 +71,15 @@ CI runs, in order: `dotnet restore`, `dotnet format --verify-no-changes`,
 - A cancelled probe records `ProbeResult.CancelledErrorType`, never an exception type name.
   `TraceCommand.LocalIcmpUnavailable` filters on that constant to tell "cut short" from "this
   host cannot ping"; a bare string slips through and reads as a broken ICMP stack.
+- Diagnose a broken local ICMP stack (14) **before** a global timeout (13). Both are true at once
+  when ICMP is blocked by policy: every probe fails instantly, so dispatch alone burns the clock.
+  13's message tells a technician to raise the timeout when nothing was ever going to answer.
 - Write the `--output` file **before** stdout. The document carries `exitCode`, and a failed file
   write changes it — emit stdout first and the document claims 0 from a process that exits 19.
 
 ## State
 - **Phase 2 complete**: JSON output (`--json`, `--output`), global timeout, Ctrl+C, structured
-  probe-failure records, atomic file writes. 96 tests. **Phase 3 next**: destination statistics.
+  probe-failure records, atomic file writes. 97 tests. **Phase 3 next**: destination statistics.
 - `analyze` still exits 10 with a pointer to Phase 4. Unimplemented options are rejected on
   purpose — an accepted flag that does nothing lets a component exit 0 having measured something
   else.

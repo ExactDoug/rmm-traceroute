@@ -90,6 +90,18 @@ not tell the samples apart (criterion 9). The fakes hid it by numbering attempts
 which is the one thing the real probe cannot do. Where a probe sat in the sweep is the service's
 fact, and it already carried those values for the failure paths.
 
+**10. A broken local ICMP stack is diagnosed before a global timeout is.** Both conditions are
+real at once on the host this tool is built for: ICMP blocked by policy makes every probe fail
+instantly, and instant failures mean dispatch is the only thing consuming the clock, so a short
+`--global-timeout-seconds` truncates the sweep too. The timeout branch ran first and returned 13,
+whose message tells a technician the run needed longer — when nothing was ever going to answer
+and 14 names the firewall and the account privileges. Both codes sit in the could-not-run band,
+so this was a misdiagnosis rather than a contract breach; it is still the difference between
+raising a timeout and checking the thing that is actually wrong. The reorder is safe because
+`LocalIcmpUnavailable` only fires when a probe actually reached the local ICMP stack and every
+such probe failed there — a run the deadline genuinely cut short has no such probes to judge and
+still falls through to 13.
+
 **Open, needs a human:** JSON property order is currently whatever `Dictionary<string, object>`
 yields. It is stable in practice and object member order is semantically irrelevant per
 RFC 8259, but no criterion requires byte-stability and nothing enforces it. If a consumer ever

@@ -78,6 +78,22 @@ namespace RmmTraceroute.Cli
 
             result.ResolvedCandidates.AddRange(resolution.Candidates);
 
+            // Checked before the timeout branch, because both conditions are real at once on the
+            // host this tool is built for: ICMP blocked by policy makes every probe fail
+            // instantly, and instant failures mean dispatch is the only thing consuming the clock,
+            // so a short --global-timeout-seconds truncates the sweep too. Reporting the timeout
+            // first tells a technician the run needed longer, when nothing was ever going to
+            // answer. This check only fires when a probe actually reached the local ICMP stack and
+            // every such probe failed there, so a run the deadline genuinely cut short — which has
+            // no such probes to judge — still falls through to the timeout below.
+            if (LocalIcmpUnavailable(result))
+            {
+                error.WriteLine(
+                    "Local ICMP could not be executed. Check host firewall rules and the privileges "
+                        + "of the account running this process.");
+                return ExitCodes.LocalIcmpFailure;
+            }
+
             if ((result.TimedOutGlobally || result.Cancelled) && !HasUsableHopData(result))
             {
                 // A run cut short having measured nothing is an execution failure; one that
@@ -89,14 +105,6 @@ namespace RmmTraceroute.Cli
                     ? "The run was cancelled before any hop produced a usable observation."
                     : "The global timeout elapsed before any hop produced a usable observation.");
                 return ExitCodes.GlobalTimeout;
-            }
-
-            if (LocalIcmpUnavailable(result))
-            {
-                error.WriteLine(
-                    "Local ICMP could not be executed. Check host firewall rules and the privileges "
-                        + "of the account running this process.");
-                return ExitCodes.LocalIcmpFailure;
             }
 
             int exitCode = result.DestinationReached
