@@ -5,6 +5,46 @@ a later session does not re-litigate them.
 
 ---
 
+## 2026-08-04 — Signing mechanism for Phase 7, and the entity question that gates it
+
+**Decision:** Authenticode signing in Phase 7 goes through the organisation's existing
+`signing-publisher` workflow — the Azure Artifact Signing certificate and its
+PE-metadata/signature-description convention — rather than a mechanism invented for this repo.
+
+**Why record it now, five phases early:** the *requirement* was already settled (see the
+install-once decision below: an unsigned binary at a fixed path on managed endpoints is not
+acceptable, which is also the grounds for this repo's full-rigor tier). The *mechanism* was not
+written down anywhere, and the plan reads as though it were an open implementation choice. It is
+not — the organisation already has one signing path and this binary uses it. Recording it costs
+nothing now and stops Phase 7 relitigating a settled question.
+
+**Consequences, in the order they will bite:**
+
+1. **The MIT copyright holder must be resolved before the first signed release.** `LICENSE`
+   currently names Exact Technology Partners; the signing certificate's subject is a different
+   legal entity, with "Exact Technology Partners" carried as DBA branding. Those two have to
+   agree. This is a legal-entity question, not a technical one, and it is the item most likely
+   to be discovered at the worst moment — it is already in Open below and is now also a signing
+   prerequisite rather than only a release-hygiene one.
+2. **Signing does not discharge the full-rigor evidence set.** The signing workflow enforces its
+   own convention checks and refuses to proceed when branding is wrong, which is a good fit for
+   this tier — but it produces none of the standard's §3 step 5 evidence. Dry-run output, the
+   before/after diff, a validated rollback, and the blast-radius count are still separate work
+   in Phase 7, and a green signing run must not be mistaken for having produced them.
+3. **The signing path is zone-sensitive.** This tree is on ext4 and reaches Windows only over the
+   UNC share, which Windows classifies as a remote zone; signing tools distrust files there. The
+   organisation's wrapper already handles this, which is the practical reason to use it rather
+   than calling `signtool` directly.
+
+**Rejected:** deferring the mechanism to Phase 7 (the entity question has a lead time this
+project does not control, and finding it while trying to cut a release is the expensive path);
+a repo-local signing script (duplicates a solved problem and would drift from the convention the
+rest of the estate is verified against); self-signed or unsigned interim builds for testing (the
+install path is the reason this repo is full-rigor — an unsigned binary at the canonical path is
+the exact thing the tier exists to prevent, even temporarily).
+
+---
+
 ## 2026-08-04 — Phase 2 review round (PR #3)
 
 Four defects a cross-model review of the Phase 2 diff surfaced. None changes a ratified
@@ -408,4 +448,6 @@ Carried deliberately; each blocks a specific milestone rather than the whole pro
 - **TCP failure and exit codes (§31)** — should a TCP probe failure make the process exit
   nonzero only when TCP testing was explicitly requested? Affects RMM status mapping.
 - **MIT copyright holder** — the `LICENSE` currently names Exact Technology Partners. Confirm
-  the correct legal entity before the first public release.
+  the correct legal entity before the first public release. This now also gates signing: the
+  certificate subject is a different entity carrying that name as DBA branding, and the two must
+  agree before a signed build ships. See the signing decision above.

@@ -126,6 +126,12 @@ machine-readable `--version`, an idempotent installer, and explicit directory-pe
 enforcement rather than inherited defaults. The exact path and permission set are in the private
 install convention doc.
 
+Signing goes through the organisation's existing `signing-publisher` workflow and its Azure
+Artifact Signing certificate, not a mechanism built here — settled, see `doc/decisions.md`. Two
+things that entry makes explicit and that are easy to get wrong: the MIT copyright holder must be
+reconciled with the certificate subject **before** the first signed build, and a successful
+signing run produces none of the full-rigor evidence set below.
+
 This phase is entirely inside the declared full-rigor paths, so it needs the full evidence set,
 including a blast-radius count for any release: how many endpoints receive the build, and
 whether it can be pulled back once installed.
